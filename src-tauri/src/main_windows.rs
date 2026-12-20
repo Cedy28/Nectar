@@ -89,6 +89,7 @@ fn main() {
             pointer_over_notch,
             open_settings_window,
             on_demand_windows::on_demand_window_ready,
+            on_demand_windows::overlay_window_ready,
             open_calendar_window,
             open_tray_window,
             open_tray_at_cursor,
@@ -309,6 +310,16 @@ fn main() {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                         api.prevent_close();
                         restore_taskbar_and_exit(&overlay_handle);
+                    }
+                });
+            } else {
+                crate::state::SPLASH_FINISHED.store(true, Ordering::Relaxed);
+                let ah = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use tauri::Emitter;
+                    for ms in [150, 500, 1200] {
+                        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                        let _ = ah.emit("splash-done", ());
                     }
                 });
             }

@@ -13,7 +13,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, arrayMove, horizontalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Bell, BatteryCharging, Bluetooth, ChevronUp, Moon, PanelBottom, PanelTop, RotateCcw, RotateCw, Settings, Sun, Volume2, Wifi, X } from "lucide-react";
+import { Bell, BatteryCharging, Bluetooth, ChevronUp, Moon, PanelBottom, PanelTop, Power, RotateCcw, RotateCw, Settings, Sun, Volume2, Wifi, X } from "lucide-react";
 import type { ComponentType } from "react";
 import { resolveCcLayout, type CcKind, type CcLayout } from "../panelOrder";
 import { useT } from "../i18n";
@@ -31,12 +31,14 @@ const ITEMS: Record<string, { kind: CcKind; icon: Icon }> = {
   notifications: { kind: "buttons", icon: Bell },
   settings: { kind: "buttons", icon: Settings },
   restart: { kind: "buttons", icon: RotateCw },
+  quit: { kind: "buttons", icon: Power },
   volume: { kind: "sliders", icon: Volume2 },
   brightness: { kind: "sliders", icon: Sun },
 };
 
 const KINDS: CcKind[] = ["tiles", "buttons", "sliders"];
 const ZONE_LABEL: Record<CcKind, string> = { tiles: "notch.ccTiles", buttons: "notch.ccButtons", sliders: "notch.ccSliders" };
+const itemLabel = (id: string) => (id === "quit" ? "general.quit" : `cc.layout.${id}`);
 
 function PoolChip({ id, onAdd }: { id: string; onAdd: (id: string) => void }) {
   const t = useT();
@@ -51,7 +53,7 @@ function PoolChip({ id, onAdd }: { id: string; onAdd: (id: string) => void }) {
       {...attributes}
     >
       <Icon size={12} strokeWidth={2} />
-      <span>{t(`cc.layout.${id}`)}</span>
+      <span>{t(itemLabel(id))}</span>
     </div>
   );
 }
@@ -65,7 +67,7 @@ function PlacedChip({ id, onRemove }: { id: string; onRemove: (id: string) => vo
     <div ref={setNodeRef} style={style} className={`widget-pill widget-pill--placed ${isDragging ? "dragging" : ""}`}>
       <div {...attributes} {...listeners} className="widget-pill-drag-handle">
         <Icon size={12} strokeWidth={2} />
-        <span>{t(`cc.layout.${id}`)}</span>
+        <span>{t(itemLabel(id))}</span>
       </div>
       <div className="widget-pill-btns">
         <button className="widget-pill-btn widget-pill-btn--x" title={t("widgets.remove")} onClick={() => onRemove(id)}>
@@ -161,7 +163,7 @@ export function ControlCenterConfig({ value, onChange, onReset, customized }: Pr
         {activeItem && activeId ? (
           <div className="widget-pill widget-pill--dragging">
             <activeItem.icon size={12} strokeWidth={2} />
-            <span>{t(`cc.layout.${activeId}`)}</span>
+            <span>{t(itemLabel(activeId))}</span>
           </div>
         ) : null}
       </DragOverlay>

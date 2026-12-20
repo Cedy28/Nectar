@@ -1017,6 +1017,7 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                                 let new_val = (CURRENT_BRIGHTNESS.load(Ordering::Relaxed) + 10).min(100);
                                 CURRENT_BRIGHTNESS.store(new_val, Ordering::Relaxed);
                                 LAST_BRIGHTNESS_CHANGE.store(get_now_ms(), Ordering::Relaxed);
+                                crate::on_demand_windows::ensure_overlay(&handle_system, crate::on_demand_windows::OverlayTrigger::Brightness { brightness: new_val });
                                 let _ = handle_system.emit("brightness-change", BrightnessChangeEvent { brightness: new_val });
                                 if let Some(tx) = BRIGHTNESS_SENDER.get() { let _ = tx.send(new_val); }
                                 hide_osd("nectar-brightness-overlay-enabled");
@@ -1026,6 +1027,7 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                                 let new_val = current.saturating_sub(10);
                                 CURRENT_BRIGHTNESS.store(new_val, Ordering::Relaxed);
                                 LAST_BRIGHTNESS_CHANGE.store(get_now_ms(), Ordering::Relaxed);
+                                crate::on_demand_windows::ensure_overlay(&handle_system, crate::on_demand_windows::OverlayTrigger::Brightness { brightness: new_val });
                                 let _ = handle_system.emit("brightness-change", BrightnessChangeEvent { brightness: new_val });
                                 if let Some(tx) = BRIGHTNESS_SENDER.get() { let _ = tx.send(new_val); }
                                 hide_osd("nectar-brightness-overlay-enabled");
@@ -1039,6 +1041,7 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                         if (vol - last_volume).abs() > 0.001 || is_muted != last_muted {
                             last_volume = vol; last_muted = is_muted;
                             crate::state::CURRENT_VOLUME.store((vol * 100.0) as u32, Ordering::Relaxed);
+                            crate::on_demand_windows::ensure_overlay(&handle_system, crate::on_demand_windows::OverlayTrigger::Volume { volume: vol, is_muted });
                             let _ = handle_system.emit("volume-change", VolumeChangeEvent { volume: vol, is_muted });
                             hide_osd("nectar-volume-overlay-enabled");
                         }
@@ -1207,7 +1210,7 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
             if let Ok(results) = wmi_con.query::<WmiMonitorBrightness>() {
                 if let Some(b) = results.first() {
                     let brightness = b.current_brightness as u32;
-                    if brightness != last_brightness { last_brightness = brightness; CURRENT_BRIGHTNESS.store(brightness, Ordering::Relaxed); let _ = handle_brightness.emit("brightness-change", BrightnessChangeEvent { brightness }); }
+                    if brightness != last_brightness { last_brightness = brightness; CURRENT_BRIGHTNESS.store(brightness, Ordering::Relaxed); crate::on_demand_windows::ensure_overlay(&handle_brightness, crate::on_demand_windows::OverlayTrigger::Brightness { brightness }); let _ = handle_brightness.emit("brightness-change", BrightnessChangeEvent { brightness }); }
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(poll));
@@ -2659,6 +2662,7 @@ unsafe fn process_mouse_move(app_handle: &AppHandle, cursor: windows::Win32::Fou
                 let prev = MH_LAST_LEFT_EDGE_HOVER.load(Ordering::Relaxed);
                 let new_val = if final_volume_hover { 1 } else { 0 };
                 if prev != new_val {
+                    crate::on_demand_windows::ensure_overlay(&app_handle, crate::on_demand_windows::OverlayTrigger::VolumeEdgeHover(final_volume_hover));
                     let _ = app_handle.emit("volume-edge-hover", final_volume_hover);
                     MH_LAST_LEFT_EDGE_HOVER.store(new_val, Ordering::Relaxed);
                 }
@@ -2672,6 +2676,7 @@ unsafe fn process_mouse_move(app_handle: &AppHandle, cursor: windows::Win32::Fou
                 let prev = MH_LAST_RIGHT_EDGE_HOVER.load(Ordering::Relaxed);
                 let new_val = if final_brightness_hover { 1 } else { 0 };
                 if prev != new_val {
+                    crate::on_demand_windows::ensure_overlay(&app_handle, crate::on_demand_windows::OverlayTrigger::BrightnessEdgeHover(final_brightness_hover));
                     let _ = app_handle.emit("brightness-edge-hover", final_brightness_hover);
                     MH_LAST_RIGHT_EDGE_HOVER.store(new_val, Ordering::Relaxed);
                 }

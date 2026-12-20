@@ -779,7 +779,15 @@ function OverlayApp() {
   }, []);
 
   // ── Splash Detection ──
+  const skipSplash = new URLSearchParams(window.location.search).get("nosplash") === "1";
+
   useEffect(() => {
+    if (skipSplash) {
+      splashDoneRef.current = true;
+      splashActiveRef.current = false;
+      splashPlayingRef.current = false;
+      return;
+    }
     const showSplash = async () => {
       splashActiveRef.current = true;
       splashPlayingRef.current = true;
@@ -893,6 +901,12 @@ function OverlayApp() {
       localStorage.clear();
       window.location.reload();
     });
+
+    if (skipSplash) {
+      Promise.all([volPromise, volEdgePromise, brightPromise, brightEdgePromise]).then(() => {
+        invoke("overlay_window_ready").catch(() => {});
+      });
+    }
 
     return () => {
       volPromise.then(fn => fn());

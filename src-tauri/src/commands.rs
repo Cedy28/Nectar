@@ -2180,6 +2180,7 @@ fn notch_anchor(app: &AppHandle) -> Option<(i32, i32)> {
 pub fn hide_overlay(app: AppHandle) {
     if let Some(win) = app.get_webview_window("overlay") { let _ = win.hide(); }
     crate::memory_saver::trim_soon();
+    crate::on_demand_windows::schedule_overlay_idle_destroy(&app);
 }
 
 #[tauri::command]
@@ -2187,6 +2188,7 @@ pub fn set_splash_fullscreen(app: AppHandle, fullscreen: bool) {
     let already_fullscreen = crate::state::OVERLAY_IN_SPLASH.swap(fullscreen, Ordering::Relaxed);
     if let Some(win) = app.get_webview_window("overlay") {
         if fullscreen {
+            crate::on_demand_windows::cancel_overlay_idle_destroy();
             if already_fullscreen && win.is_visible().unwrap_or(false) {
                 return;
             }
@@ -2202,6 +2204,7 @@ pub fn set_splash_fullscreen(app: AppHandle, fullscreen: bool) {
             let _ = win.hide();
             crate::state::SPLASH_FINISHED.store(true, Ordering::Relaxed);
             crate::services::sync_overlays(&app);
+            crate::on_demand_windows::schedule_overlay_idle_destroy(&app);
         }
     }
 }
@@ -3365,6 +3368,7 @@ pub fn set_brightness(app: AppHandle, brightness: u32) {
     if let Ok(dir) = app.path().app_config_dir() {
         let _ = std::fs::write(dir.join("last_brightness.txt"), val.to_string());
     }
+    crate::on_demand_windows::ensure_overlay(&app, crate::on_demand_windows::OverlayTrigger::Brightness { brightness: val });
     let _ = app.emit("brightness-change", BrightnessChangeEvent { brightness: val });
     if let Some(tx) = crate::state::BRIGHTNESS_SENDER.get() {
         let _ = tx.send(val);

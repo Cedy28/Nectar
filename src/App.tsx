@@ -62,6 +62,7 @@ import {
   PanelBottom,
   PanelTop,
   Bell,
+  Power,
   RotateCw,
   BatteryCharging,
 } from "lucide-react";
@@ -2842,6 +2843,14 @@ function App() {
                       >
                         <ReloadIcon />
                       </button>
+                      <button
+                        className="cc-circular-btn"
+                        style={ccStyle("buttons", "quit")}
+                        {...tip(t("general.quit"))}
+                        onClick={(e) => { e.stopPropagation(); invoke("quit_nectar"); }}
+                      >
+                        <QuitIcon />
+                      </button>
                     </div>
 
                     {/* Classic Sliders Area */}
@@ -3105,6 +3114,10 @@ function BellIcon() {
 
 function ReloadIcon() {
   return <RotateCw size={16} strokeWidth={2} />;
+}
+
+function QuitIcon() {
+  return <Power size={16} strokeWidth={2} />;
 }
 
 function BatterySaverIcon() {

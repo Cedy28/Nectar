@@ -1,19 +1,168 @@
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const SETTINGS: &str = "settings";
 pub const CALENDAR: &str = "calendar";
+pub const OVERLAY: &str = "overlay";
 
 static SETTINGS_BUILDING: AtomicBool = AtomicBool::new(false);
 static CALENDAR_BUILDING: AtomicBool = AtomicBool::new(false);
+static OVERLAY_BUILDING: AtomicBool = AtomicBool::new(false);
+static OVERLAY_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
+static PENDING_OVERLAY_TRIGGER: Mutex<Option<OverlayTrigger>> = Mutex::new(None);
 static WAITING_FOR_PAINT: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
 const PAINT_WAIT: Duration = Duration::from_millis(2500);
+const OVERLAY_IDLE_DESTROY: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum OverlayTrigger {
+    Volume { volume: f32, is_muted: bool },
+    Brightness { brightness: u32 },
+    VolumeEdgeHover(bool),
+    BrightnessEdgeHover(bool),
+}
+
+fn should_spawn_for_trigger(trigger: &OverlayTrigger) -> bool {
+    !matches!(
+        trigger,
+        OverlayTrigger::VolumeEdgeHover(false) | OverlayTrigger::BrightnessEdgeHover(false)
+    )
+}
+
+fn overlay_setting_key(trigger: &OverlayTrigger) -> &'static str {
+    match trigger {
+        OverlayTrigger::Volume { .. } | OverlayTrigger::VolumeEdgeHover(_) => {
+            "nectar-volume-overlay-enabled"
+        }
+        OverlayTrigger::Brightness { .. } | OverlayTrigger::BrightnessEdgeHover(_) => {
+            "nectar-brightness-overlay-enabled"
+        }
+    }
+}
+
+pub fn cancel_overlay_idle_destroy() {
+    OVERLAY_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
+}
+
+pub fn schedule_overlay_idle_destroy(app: &AppHandle) {
+    let gen = OVERLAY_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(OVERLAY_IDLE_DESTROY).await;
+        if OVERLAY_IDLE_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        if crate::state::OVERLAY_IN_SPLASH.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(win) = app.get_webview_window(OVERLAY) {
+            if win.is_visible().unwrap_or(false) {
+                return;
+            }
+            let _ = win.destroy();
+            crate::memory_saver::trim_soon();
+        }
+    });
+}
+
+fn build_overlay(app: &AppHandle) -> Option<WebviewWindow> {
+    let window = WebviewWindowBuilder::new(
+        app,
+        OVERLAY,
+        WebviewUrl::App("overlay.html?nosplash=1".into()),
+    )
+    .title("Overlay")
+    .inner_size(1920.0, 1080.0)
+    .position(0.0, 0.0)
+    .decorations(false)
+    .transparent(true)
+    .resizable(false)
+    .maximizable(false)
+    .minimizable(false)
+    .closable(true)
+    .always_on_top(true)
+    .visible_on_all_workspaces(true)
+    .focused(false)
+    .skip_taskbar(true)
+    .shadow(false)
+    .visible(false)
+    .build()
+    .ok()?;
+
+    let _ = window.set_ignore_cursor_events(true);
+    crate::services::sync_overlays(app);
+    Some(window)
+}
+
+pub fn ensure_overlay(app: &AppHandle, trigger: OverlayTrigger) -> bool {
+    if app.get_webview_window(OVERLAY).is_some() {
+        cancel_overlay_idle_destroy();
+        return true;
+    }
+
+    if !should_spawn_for_trigger(&trigger) {
+        return false;
+    }
+
+    let enabled = crate::utils::get_setting_str(app, overlay_setting_key(&trigger))
+        .is_none_or(|v| v != "false");
+    if !enabled {
+        return false;
+    }
+
+    if let Ok(mut pending) = PENDING_OVERLAY_TRIGGER.lock() {
+        *pending = Some(trigger);
+    }
+
+    if OVERLAY_BUILDING.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = build_overlay(&app);
+        OVERLAY_BUILDING.store(false, Ordering::SeqCst);
+    });
+    false
+}
+
+#[tauri::command]
+pub fn overlay_window_ready(app: AppHandle) {
+    let trigger = PENDING_OVERLAY_TRIGGER
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take());
+    let Some(trigger) = trigger else { return };
+    cancel_overlay_idle_destroy();
+    match trigger {
+        OverlayTrigger::Volume { volume, is_muted } => {
+            let _ = app.emit_to(
+                OVERLAY,
+                "volume-change",
+                crate::types::VolumeChangeEvent { volume, is_muted },
+            );
+        }
+        OverlayTrigger::Brightness { brightness } => {
+            let _ = app.emit_to(
+                OVERLAY,
+                "brightness-change",
+                crate::types::BrightnessChangeEvent { brightness },
+            );
+        }
+        OverlayTrigger::VolumeEdgeHover(hover) => {
+            let _ = app.emit_to(OVERLAY, "volume-edge-hover", hover);
+        }
+        OverlayTrigger::BrightnessEdgeHover(hover) => {
+            let _ = app.emit_to(OVERLAY, "brightness-edge-hover", hover);
+        }
+    }
+}
 
 fn take_waiting(label: &str) -> bool {
     let Ok(mut guard) = WAITING_FOR_PAINT.lock() else { return false };
@@ -82,7 +231,7 @@ fn build(app: &AppHandle, spec: &Spec) -> Option<WebviewWindow> {
         .resizable(true)
         .maximizable(false)
         .minimizable(true)
-        .closable(false)
+        .closable(true)
         .always_on_top(false)
         .visible_on_all_workspaces(false)
         .focused(true)
@@ -101,15 +250,13 @@ fn build(app: &AppHandle, spec: &Spec) -> Option<WebviewWindow> {
         crate::active_look::keep_active_look(hwnd);
     }
 
-    let win = window.clone();
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-            let _ = win.hide();
-            set_memory_level(&win, true);
-            set_suspended(&win, true);
+    let label = spec.label;
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+            take_waiting(label);
             crate::memory_saver::trim_soon();
         }
+        _ => {}
     });
 
     Some(window)
@@ -144,8 +291,6 @@ pub fn open(app: &AppHandle, label: &str) {
 }
 
 fn present(win: &WebviewWindow) {
-    set_suspended(win, false);
-    set_memory_level(win, false);
     let _ = win.show();
     let _ = win.unminimize();
     let _ = win.set_focus();
@@ -161,56 +306,46 @@ fn present(win: &WebviewWindow) {
     }
 }
 
-fn set_memory_level(win: &WebviewWindow, low: bool) {
-    let _ = win.with_webview(move |webview| unsafe {
-        use webview2_com::Microsoft::Web::WebView2::Win32::{
-            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-        };
-        use windows_core::Interface;
-
-        let Ok(core) = webview.controller().CoreWebView2() else {
-            return;
-        };
-        let Ok(core) = core.cast::<ICoreWebView2_19>() else {
-            return;
-        };
-        let level = if low {
-            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-        } else {
-            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-        };
-        let _ = core.SetMemoryUsageTargetLevel(level);
-    });
-}
-
-fn set_suspended(win: &WebviewWindow, suspend: bool) {
-    let _ = win.with_webview(move |webview| unsafe {
-        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
-        use windows_core::Interface;
-
-        let Ok(core) = webview.controller().CoreWebView2() else {
-            return;
-        };
-        let Ok(core) = core.cast::<ICoreWebView2_3>() else {
-            return;
-        };
-
-        if suspend {
-            let _ = core.TrySuspend(
-                &webview2_com::TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))),
-            );
-        } else {
-            let _ = core.Resume();
-        }
-    });
-}
-
 #[tauri::command]
 pub fn on_demand_window_ready(app: AppHandle, window: tauri::Window) {
     if take_waiting(window.label()) {
         if let Some(win) = app.get_webview_window(window.label()) {
             present(&win);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spec_for_matches_only_on_demand_labels() {
+        assert_eq!(spec_for(SETTINGS).map(|s| s.url), Some("settings.html"));
+        assert_eq!(spec_for(CALENDAR).map(|s| s.url), Some("calendar.html"));
+        assert!(spec_for("main").is_none());
+    }
+
+    #[test]
+    fn waiting_state_clears_once_taken() {
+        start_waiting(SETTINGS);
+        assert!(take_waiting(SETTINGS));
+        assert!(!take_waiting(SETTINGS));
+    }
+
+    #[test]
+    fn edge_hover_false_never_spawns_overlay() {
+        assert!(!should_spawn_for_trigger(&OverlayTrigger::VolumeEdgeHover(false)));
+        assert!(!should_spawn_for_trigger(&OverlayTrigger::BrightnessEdgeHover(false)));
+        assert!(should_spawn_for_trigger(&OverlayTrigger::VolumeEdgeHover(true)));
+        assert!(should_spawn_for_trigger(&OverlayTrigger::Volume { volume: 0.5, is_muted: false }));
+        assert!(should_spawn_for_trigger(&OverlayTrigger::Brightness { brightness: 60 }));
+    }
+
+    #[test]
+    fn cancel_overlay_idle_destroy_bumps_generation() {
+        let before = OVERLAY_IDLE_GEN.load(Ordering::SeqCst);
+        cancel_overlay_idle_destroy();
+        assert!(OVERLAY_IDLE_GEN.load(Ordering::SeqCst) > before);
     }
 }
