@@ -13,7 +13,9 @@ pub const OVERLAY: &str = "overlay";
 static SETTINGS_BUILDING: AtomicBool = AtomicBool::new(false);
 static CALENDAR_BUILDING: AtomicBool = AtomicBool::new(false);
 static OVERLAY_BUILDING: AtomicBool = AtomicBool::new(false);
+static OVERLAY_READY: AtomicBool = AtomicBool::new(false);
 static OVERLAY_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
+static OVERLAY_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 static PENDING_OVERLAY_TRIGGER: Mutex<Option<OverlayTrigger>> = Mutex::new(None);
 static WAITING_FOR_PAINT: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -35,26 +37,55 @@ fn should_spawn_for_trigger(trigger: &OverlayTrigger) -> bool {
     )
 }
 
-fn overlay_setting_key(trigger: &OverlayTrigger) -> &'static str {
+fn overlay_setting_keys(trigger: &OverlayTrigger) -> &'static [&'static str] {
     match trigger {
-        OverlayTrigger::Volume { .. } | OverlayTrigger::VolumeEdgeHover(_) => {
-            "nectar-volume-overlay-enabled"
+        OverlayTrigger::Volume { .. } => &["nectar-volume-overlay-enabled"],
+        OverlayTrigger::Brightness { .. } => &["nectar-brightness-overlay-enabled"],
+        OverlayTrigger::VolumeEdgeHover(_) => {
+            &["nectar-volume-overlay-enabled", "nectar-volume-edge-enabled"]
         }
-        OverlayTrigger::Brightness { .. } | OverlayTrigger::BrightnessEdgeHover(_) => {
-            "nectar-brightness-overlay-enabled"
+        OverlayTrigger::BrightnessEdgeHover(_) => {
+            &["nectar-brightness-overlay-enabled", "nectar-brightness-edge-enabled"]
         }
     }
 }
 
+fn trigger_enabled(app: &AppHandle, trigger: &OverlayTrigger) -> bool {
+    overlay_setting_keys(trigger).iter().all(|key| {
+        crate::utils::get_setting_str(app, key).is_none_or(|v| v != "false")
+    })
+}
+
+fn clear_stale_pending_edge(pending: &mut Option<OverlayTrigger>, incoming: &OverlayTrigger) {
+    let matches = matches!(
+        (pending.as_ref(), incoming),
+        (
+            Some(OverlayTrigger::VolumeEdgeHover(true)),
+            OverlayTrigger::VolumeEdgeHover(false)
+        ) | (
+            Some(OverlayTrigger::BrightnessEdgeHover(true)),
+            OverlayTrigger::BrightnessEdgeHover(false)
+        )
+    );
+    if matches {
+        *pending = None;
+    }
+}
+
 pub fn cancel_overlay_idle_destroy() {
+    let _guard = OVERLAY_LIFECYCLE_LOCK.lock().ok();
     OVERLAY_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
 }
 
 pub fn schedule_overlay_idle_destroy(app: &AppHandle) {
-    let gen = OVERLAY_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let gen = {
+        let _guard = OVERLAY_LIFECYCLE_LOCK.lock().ok();
+        OVERLAY_IDLE_GEN.fetch_add(1, Ordering::SeqCst) + 1
+    };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(OVERLAY_IDLE_DESTROY).await;
+        let _guard = OVERLAY_LIFECYCLE_LOCK.lock().ok();
         if OVERLAY_IDLE_GEN.load(Ordering::SeqCst) != gen {
             return;
         }
@@ -65,6 +96,7 @@ pub fn schedule_overlay_idle_destroy(app: &AppHandle) {
             if win.is_visible().unwrap_or(false) {
                 return;
             }
+            OVERLAY_READY.store(false, Ordering::SeqCst);
             let _ = win.destroy();
             crate::memory_saver::trim_soon();
         }
@@ -72,6 +104,7 @@ pub fn schedule_overlay_idle_destroy(app: &AppHandle) {
 }
 
 fn build_overlay(app: &AppHandle) -> Option<WebviewWindow> {
+    OVERLAY_READY.store(false, Ordering::SeqCst);
     let window = WebviewWindowBuilder::new(
         app,
         OVERLAY,
@@ -101,18 +134,41 @@ fn build_overlay(app: &AppHandle) -> Option<WebviewWindow> {
 }
 
 pub fn ensure_overlay(app: &AppHandle, trigger: OverlayTrigger) -> bool {
-    if app.get_webview_window(OVERLAY).is_some() {
-        cancel_overlay_idle_destroy();
+    if crate::state::SHUTTING_DOWN.load(Ordering::Relaxed) {
+        return false;
+    }
+    let exists = {
+        let _guard = OVERLAY_LIFECYCLE_LOCK.lock().ok();
+        if app.get_webview_window(OVERLAY).is_some() {
+            OVERLAY_IDLE_GEN.fetch_add(1, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    };
+    if exists {
+        if !OVERLAY_READY.load(Ordering::SeqCst) {
+            if let Ok(mut pending) = PENDING_OVERLAY_TRIGGER.lock() {
+                if should_spawn_for_trigger(&trigger) {
+                    if trigger_enabled(app, &trigger) {
+                        *pending = Some(trigger);
+                    }
+                } else {
+                    clear_stale_pending_edge(&mut pending, &trigger);
+                }
+            }
+        }
         return true;
     }
 
     if !should_spawn_for_trigger(&trigger) {
+        if let Ok(mut pending) = PENDING_OVERLAY_TRIGGER.lock() {
+            clear_stale_pending_edge(&mut pending, &trigger);
+        }
         return false;
     }
 
-    let enabled = crate::utils::get_setting_str(app, overlay_setting_key(&trigger))
-        .is_none_or(|v| v != "false");
-    if !enabled {
+    if !trigger_enabled(app, &trigger) {
         return false;
     }
 
@@ -126,7 +182,18 @@ pub fn ensure_overlay(app: &AppHandle, trigger: OverlayTrigger) -> bool {
 
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let _ = build_overlay(&app);
+        let has_pending = PENDING_OVERLAY_TRIGGER
+            .lock()
+            .ok()
+            .is_some_and(|guard| guard.is_some());
+        if has_pending {
+            let built = build_overlay(&app).is_some();
+            if !built {
+                if let Ok(mut pending) = PENDING_OVERLAY_TRIGGER.lock() {
+                    *pending = None;
+                }
+            }
+        }
         OVERLAY_BUILDING.store(false, Ordering::SeqCst);
     });
     false
@@ -134,11 +201,15 @@ pub fn ensure_overlay(app: &AppHandle, trigger: OverlayTrigger) -> bool {
 
 #[tauri::command]
 pub fn overlay_window_ready(app: AppHandle) {
+    OVERLAY_READY.store(true, Ordering::SeqCst);
     let trigger = PENDING_OVERLAY_TRIGGER
         .lock()
         .ok()
         .and_then(|mut guard| guard.take());
-    let Some(trigger) = trigger else { return };
+    let Some(trigger) = trigger else {
+        schedule_overlay_idle_destroy(&app);
+        return;
+    };
     cancel_overlay_idle_destroy();
     match trigger {
         OverlayTrigger::Volume { volume, is_muted } => {
@@ -263,6 +334,9 @@ fn build(app: &AppHandle, spec: &Spec) -> Option<WebviewWindow> {
 }
 
 pub fn open(app: &AppHandle, label: &str) {
+    if crate::state::SHUTTING_DOWN.load(Ordering::Relaxed) {
+        return;
+    }
     crate::memory_saver::mark_interaction();
 
     if let Some(win) = app.get_webview_window(label) {
@@ -347,5 +421,38 @@ mod tests {
         let before = OVERLAY_IDLE_GEN.load(Ordering::SeqCst);
         cancel_overlay_idle_destroy();
         assert!(OVERLAY_IDLE_GEN.load(Ordering::SeqCst) > before);
+    }
+
+    #[test]
+    fn edge_hover_triggers_require_both_overlay_and_edge_settings() {
+        assert_eq!(
+            overlay_setting_keys(&OverlayTrigger::Volume { volume: 0.5, is_muted: false }),
+            &["nectar-volume-overlay-enabled"]
+        );
+        assert_eq!(
+            overlay_setting_keys(&OverlayTrigger::Brightness { brightness: 50 }),
+            &["nectar-brightness-overlay-enabled"]
+        );
+        assert_eq!(
+            overlay_setting_keys(&OverlayTrigger::VolumeEdgeHover(true)),
+            &["nectar-volume-overlay-enabled", "nectar-volume-edge-enabled"]
+        );
+        assert_eq!(
+            overlay_setting_keys(&OverlayTrigger::BrightnessEdgeHover(true)),
+            &["nectar-brightness-overlay-enabled", "nectar-brightness-edge-enabled"]
+        );
+    }
+
+    #[test]
+    fn edge_hover_false_clears_matching_pending_edge_only() {
+        let mut pending = Some(OverlayTrigger::VolumeEdgeHover(true));
+        clear_stale_pending_edge(&mut pending, &OverlayTrigger::BrightnessEdgeHover(false));
+        assert!(pending.is_some());
+        clear_stale_pending_edge(&mut pending, &OverlayTrigger::VolumeEdgeHover(false));
+        assert!(pending.is_none());
+
+        let mut pending_vol = Some(OverlayTrigger::Volume { volume: 0.7, is_muted: false });
+        clear_stale_pending_edge(&mut pending_vol, &OverlayTrigger::VolumeEdgeHover(false));
+        assert!(pending_vol.is_some());
     }
 }

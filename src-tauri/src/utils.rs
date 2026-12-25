@@ -588,50 +588,104 @@ pub fn re_assert_topmost(hwnd: HWND) {
     }
 }
 
-fn mostly_painted(pixels: &[u8]) -> bool {
-    pixels.chunks_exact(4).step_by(7).filter(|c| c[0] != 0 || c[1] != 0 || c[2] != 0).count() * 50 > pixels.len() / 28
-}
+/// Downscales BGRA screen/window pixels directly into an RGB JPEG data URL,
+/// avoiding a full-frame R/B swap and intermediate RGBA allocation.
+fn downscale_bgra_to_jpeg_data_url(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    max_width: u32,
+    max_height: u32,
+    quality: u8,
+) -> Option<String> {
+    if width == 0 || height == 0 || max_width == 0 || max_height == 0 {
+        return None;
+    }
+    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if bgra.len() < expected {
+        return None;
+    }
+    let scale = (max_width as f64 / width as f64)
+        .min(max_height as f64 / height as f64)
+        .min(1.0);
+    let tw = ((width as f64 * scale).round() as u32).max(1);
+    let th = ((height as f64 * scale).round() as u32).max(1);
 
-fn encode_thumbnail(mut pixels: Vec<u8>, width: u32, height: u32, max_width: u32, max_height: u32) -> Option<String> {
-    for chunk in pixels.chunks_exact_mut(4) {
-        chunk.swap(0, 2);
-        chunk[3] = 255;
+    let mut rgb = image::RgbImage::new(tw, th);
+    let src_stride = width as usize * 4;
+    let w_usize = width as usize;
+    let h_usize = height as usize;
+    for dy in 0..th {
+        let sy0 = (dy as usize * h_usize) / th as usize;
+        let sy1 = (((dy + 1) as usize * h_usize) / th as usize).max(sy0 + 1).min(h_usize);
+        for dx in 0..tw {
+            let sx0 = (dx as usize * w_usize) / tw as usize;
+            let sx1 = (((dx + 1) as usize * w_usize) / tw as usize).max(sx0 + 1).min(w_usize);
+            // Box-average up to a 4x4 grid inside each destination cell for clean quality and speed.
+            let step_y = ((sy1 - sy0) / 2).max(1);
+            let step_x = ((sx1 - sx0) / 2).max(1);
+            let (mut r, mut g, mut b, mut count) = (0u32, 0u32, 0u32, 0u32);
+            let mut sy = sy0;
+            while sy < sy1 {
+                let row = sy * src_stride;
+                let mut sx = sx0;
+                while sx < sx1 {
+                    let i = row + sx * 4;
+                    b += bgra[i] as u32;
+                    g += bgra[i + 1] as u32;
+                    r += bgra[i + 2] as u32;
+                    count += 1;
+                    sx += step_x;
+                }
+                sy += step_y;
+            }
+            rgb.put_pixel(
+                dx,
+                dy,
+                image::Rgb([(r / count) as u8, (g / count) as u8, (b / count) as u8]),
+            );
+        }
     }
-    let mut img = image::RgbaImage::from_raw(width, height, pixels)?;
-    if img.width() > max_width || img.height() > max_height {
-        let dyn_img = image::DynamicImage::ImageRgba8(img);
-        img = dyn_img.resize(max_width, max_height, image::imageops::FilterType::Lanczos3).into_rgba8();
-    }
-    let mut buf = std::io::Cursor::new(Vec::new());
-    image::write_buffer_with_format(&mut buf, &img, img.width(), img.height(), image::ColorType::Rgba8, image::ImageFormat::Png).ok()?;
+
+    let mut buf = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
+    encoder.encode(&rgb, tw, th, image::ExtendedColorType::Rgb8).ok()?;
     use base64::Engine;
-    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(buf.into_inner())))
+    Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&buf)))
 }
 
-/// Captures an HWND to a base64-encoded PNG thumbnail, scaling it down if it exceeds max_width x max_height.
-/// Screen and PrintWindow copy first; a capture session per frame leaks GPU memory.
+fn encode_image_as_jpeg_data_url(img: image::DynamicImage, max_width: u32, max_height: u32, quality: u8) -> Option<String> {
+    let img = if img.width() > max_width || img.height() > max_height {
+        img.resize(max_width, max_height, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgb = img.to_rgb8();
+    let mut buf = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
+    encoder.encode(&rgb, rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8).ok()?;
+    use base64::Engine;
+    Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&buf)))
+}
+
+/// Downscales large media artwork to max 256x256 JPEG to limit IPC and WebView2 memory.
+/// Falls back to the original bytes if decoding fails so artwork never disappears.
+pub fn compress_media_artwork(bytes: &[u8], content_type: &str) -> String {
+    if bytes.len() > 24_000 {
+        if let Ok(img) = image::load_from_memory(bytes) {
+            if let Some(data_url) = encode_image_as_jpeg_data_url(img, 256, 256, 80) {
+                return data_url;
+            }
+        }
+    }
+    use base64::Engine;
+    format!("data:{};base64,{}", content_type, base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// Captures an HWND to a base64-encoded JPEG thumbnail, scaling it down if it exceeds max_width x max_height.
+/// Uses GDI only: Windows Graphics Capture sessions leak ~4 MB of GPU memory per session.
 pub fn capture_hwnd_to_base64(hwnd: HWND, max_width: u32, max_height: u32) -> Option<String> {
-    capture_hwnd_gdi(hwnd, max_width, max_height).or_else(|| {
-        if !wgc_allowed(hwnd) { return None; }
-        crate::diagnostics::log("capture: window copy failed, using Graphics Capture");
-        let (pixels, w, h) = crate::capture::capture_window_bgra(hwnd)?;
-        if !mostly_painted(&pixels) { return None; }
-        encode_thumbnail(pixels, w, h, max_width, max_height)
-    })
-}
-
-/// Each Graphics Capture session leaks about 4 MB of GPU memory, so it is limited per window and in total.
-fn wgc_allowed(hwnd: HWND) -> bool {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static TOTAL: AtomicU32 = AtomicU32::new(0);
-    static LAST: std::sync::Mutex<Option<std::collections::HashMap<isize, i64>>> = std::sync::Mutex::new(None);
-    let now = crate::services::now_ms();
-    let Ok(mut guard) = LAST.lock() else { return false };
-    let map = guard.get_or_insert_with(Default::default);
-    if TOTAL.load(Ordering::Relaxed) >= 12 || map.get(&(hwnd.0 as isize)).is_some_and(|t| now - t < 600_000) { return false; }
-    map.insert(hwnd.0 as isize, now);
-    TOTAL.fetch_add(1, Ordering::Relaxed);
-    true
+    capture_hwnd_gdi(hwnd, max_width, max_height)
 }
 
 fn is_chrome_window(hwnd: HWND) -> bool {
@@ -707,26 +761,10 @@ fn capture_hwnd_gdi(hwnd: HWND, max_width: u32, max_height: u32) -> Option<Strin
 
         let mut result = None;
         if captured {
-            for chunk in pixels.chunks_exact_mut(4) {
-                chunk.swap(0, 2);
-                chunk[3] = 255;
-            }
-            if let Ok(Some(png_base64)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if let Some(mut img) = image::RgbaImage::from_raw(width as u32, height as u32, pixels) {
-                    if img.width() > max_width || img.height() > max_height {
-                        let dyn_img = image::DynamicImage::ImageRgba8(img);
-                        img = dyn_img.resize(max_width, max_height, image::imageops::FilterType::Lanczos3).into_rgba8();
-                    }
-                    let mut buf = std::io::Cursor::new(Vec::new());
-                    if image::write_buffer_with_format(&mut buf, &img, img.width(), img.height(), image::ColorType::Rgba8, image::ImageFormat::Png).is_ok() {
-                        use base64::Engine;
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(buf.into_inner());
-                        return Some(format!("data:image/png;base64,{}", b64));
-                    }
-                }
-                None
+            if let Ok(Some(jpeg_base64)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                downscale_bgra_to_jpeg_data_url(&pixels, width as u32, height as u32, max_width, max_height, 75)
             })) {
-                result = Some(png_base64);
+                result = Some(jpeg_base64);
             }
         }
         SelectObject(hdc_mem, h_old);
@@ -1106,5 +1144,57 @@ mod tests {
         assert_eq!(profile_directory(chrome), None);
         assert_eq!(profile_directory(r#"--profile-directory="unterminated"#), None);
         assert_eq!(profile_directory("--profile-directory= next"), None);
+    }
+
+    #[test]
+    fn jpeg_thumbnail_encodes_and_downscales() {
+        use super::encode_image_as_jpeg_data_url;
+        let big = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(800, 600, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        }));
+        let url = encode_image_as_jpeg_data_url(big, 480, 300, 75).expect("jpeg encode");
+        assert!(url.starts_with("data:image/jpeg;base64,"));
+        let raw_b64 = url.strip_prefix("data:image/jpeg;base64,").unwrap();
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(raw_b64).unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert!(decoded.width() <= 480 && decoded.height() <= 300);
+    }
+
+    #[test]
+    fn media_artwork_compresses_large_images_and_falls_back() {
+        use super::compress_media_artwork;
+        let mut png = std::io::Cursor::new(Vec::new());
+        let big = image::RgbImage::from_fn(600, 600, |x, y| {
+            image::Rgb([((x * 7) % 256) as u8, ((y * 13) % 256) as u8, ((x ^ y) % 256) as u8])
+        });
+        image::DynamicImage::ImageRgb8(big).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let raw = png.into_inner();
+        assert!(raw.len() > 24_000);
+        let compressed = compress_media_artwork(&raw, "image/png");
+        assert!(compressed.starts_with("data:image/jpeg;base64,"));
+
+        let garbage = vec![0xDEu8, 0xAD, 0xBE, 0xEF];
+        let fallback = compress_media_artwork(&garbage, "image/webp");
+        assert!(fallback.starts_with("data:image/webp;base64,"));
+    }
+
+    #[test]
+    fn downscale_bgra_swaps_channels_and_respects_bounds() {
+        use super::downscale_bgra_to_jpeg_data_url;
+        // Pure blue in BGRA: B=255, G=0, R=0, A=0
+        let mut bgra = vec![0u8; 800 * 600 * 4];
+        for px in bgra.chunks_exact_mut(4) {
+            px[0] = 255;
+        }
+        let url = downscale_bgra_to_jpeg_data_url(&bgra, 800, 600, 480, 300, 75).unwrap();
+        let raw_b64 = url.strip_prefix("data:image/jpeg;base64,").unwrap();
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(raw_b64).unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert_eq!(decoded.width(), 400);
+        assert_eq!(decoded.height(), 300);
+        let p = decoded.get_pixel(10, 10);
+        assert!(p[2] > 230 && p[0] < 25 && p[1] < 25, "expected blue RGB, got {:?}", p);
     }
 }

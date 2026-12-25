@@ -147,8 +147,6 @@ function SettingsApp() {
               toggleTimeFormat24h={settings.toggleTimeFormat24h}
               legacyMode={settings.legacyMode}
               toggleLegacyMode={settings.toggleLegacyMode}
-              showUpdateIndicator={settings.showUpdateIndicator}
-              toggleUpdateIndicator={settings.toggleUpdateIndicator}
               ramSaver={settings.ramSaver}
               toggleRamSaver={settings.toggleRamSaver}
               ramUltra={settings.ramUltra}
@@ -349,14 +347,6 @@ function SettingsApp() {
           {!query.trim() && activeTab === "about" && (
             <AboutTab
               appVersion={settings.appVersion}
-              autoUpdate={settings.autoUpdate}
-              toggleAutoUpdate={settings.toggleAutoUpdate}
-              prereleaseChannel={settings.prereleaseChannel}
-              togglePrereleaseChannel={settings.togglePrereleaseChannel}
-              updateStatus={settings.updateStatus}
-              updateVersion={settings.updateVersion}
-              checkForUpdates={settings.checkForUpdates}
-              installUpdate={settings.installUpdate}
               exportStatus={settings.exportStatus}
               importStatus={settings.importStatus}
               handleExportSettings={settings.handleExportSettings}

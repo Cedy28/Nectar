@@ -1,5 +1,5 @@
 import { isLinux } from "../platform";
-import { Power, Download, Clock, CalendarDays, History, BatteryWarning, RefreshCw, LogOut, Languages, MemoryStick, Zap } from "lucide-react";
+import { Power, Clock, CalendarDays, History, BatteryWarning, RefreshCw, LogOut, Languages, MemoryStick, Zap } from "lucide-react";
 import { SettingRow } from "./SettingRow";
 import { SettingSection } from "./SettingSection";
 import { GameMode } from "./GameMode";
@@ -15,8 +15,6 @@ interface GeneralTabProps {
   toggleTimeFormat24h: () => void;
   legacyMode: boolean;
   toggleLegacyMode: () => void;
-  showUpdateIndicator: boolean;
-  toggleUpdateIndicator: () => void;
   ramSaver: boolean;
   toggleRamSaver: () => void;
   ramUltra: boolean;
@@ -37,8 +35,6 @@ export function GeneralTab({
   toggleTimeFormat24h,
   legacyMode,
   toggleLegacyMode,
-  showUpdateIndicator,
-  toggleUpdateIndicator,
   ramSaver,
   toggleRamSaver,
   ramUltra,
@@ -60,13 +56,6 @@ export function GeneralTab({
         <SettingRow icon={Power} label={t("general.launchAtLogin")} desc={t("general.launchAtLogin.desc")}>
           <label className="toggle-switch">
             <input type="checkbox" checked={autostart} onChange={toggleAutostart} />
-            <span className="slider"></span>
-          </label>
-        </SettingRow>
-
-        <SettingRow icon={Download} label={t("general.updateIndicator")} desc={t("general.updateIndicator.desc")}>
-          <label className="toggle-switch">
-            <input type="checkbox" checked={showUpdateIndicator} onChange={toggleUpdateIndicator} />
             <span className="slider"></span>
           </label>
         </SettingRow>

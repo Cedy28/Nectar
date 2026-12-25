@@ -730,6 +730,7 @@ function OverlayApp() {
   const mixerExpandedRef = useRef(false);
   const splashDoneRef = useRef(false);
   const splashPlayingRef = useRef(false);
+  const readyCalledRef = useRef(false);
   const updatingRef = useRef(false);
   const pendingUpdateRef = useRef<{ status: string; progress?: number } | null>(null);
   const applyUpdateStatusRef = useRef<(p: { status: string; progress?: number }) => void>(() => {});
@@ -902,9 +903,12 @@ function OverlayApp() {
       window.location.reload();
     });
 
-    if (skipSplash) {
+    if (skipSplash && !readyCalledRef.current) {
       Promise.all([volPromise, volEdgePromise, brightPromise, brightEdgePromise]).then(() => {
-        invoke("overlay_window_ready").catch(() => {});
+        if (!readyCalledRef.current) {
+          readyCalledRef.current = true;
+          invoke("overlay_window_ready").catch(() => {});
+        }
       });
     }
 

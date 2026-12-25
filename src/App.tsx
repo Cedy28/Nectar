@@ -539,7 +539,13 @@ function App() {
 
   const [isVisible, setIsVisible] = useState(true);
   const [isImpacted, setIsImpacted] = useState(false);
+const ANTIGRAVITY_KEY = "antigravity";
+
   const [isExpanded, setIsExpanded] = useState(false);
+  const [quitArmed, setQuitArmed] = useState(false);
+  const quitArmTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [antigravityIcon, setAntigravityIcon] = useState<string | null>(null);
+  const antigravityIconRequested = useRef(false);
   const [startupAnimating, setStartupAnimating] = useState(false);
 
   const [dockMode, setDockMode] = useState(() => {
@@ -2030,10 +2036,48 @@ function App() {
 
   const collapseNotch = () => {
     clearTimeout(keyboardCloseTimer.current);
+    clearTimeout(quitArmTimerRef.current);
+    setQuitArmed(false);
     setIsHovered(false);
     if (nectarMode === 'command-center' || nectarMode === 'calendar') rememberedModeRef.current = nectarMode;
     setNectarMode(mediaInfo.has_media && isPlaying && settingsMusicCompactNotch ? 'music' : 'status');
   };
+  useEffect(() => () => clearTimeout(quitArmTimerRef.current), []);
+  const handleNotchQuitClick = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (quitArmed) {
+      clearTimeout(quitArmTimerRef.current);
+      setQuitArmed(false);
+      invoke("quit_nectar");
+      return;
+    }
+    setQuitArmed(true);
+    clearTimeout(quitArmTimerRef.current);
+    quitArmTimerRef.current = setTimeout(() => setQuitArmed(false), 2500);
+  }, [quitArmed]);
+  useEffect(() => {
+    if (!isHovered || isHidden || antigravityIconRequested.current) return;
+    antigravityIconRequested.current = true;
+    invoke<string | null>("get_app_icon", { path: ANTIGRAVITY_KEY, name: "Antigravity", hwnd: null })
+      .then((icon) => { if (icon) setAntigravityIcon(icon); })
+      .catch(() => {});
+  }, [isHovered, isHidden]);
+  const openAntigravity = useCallback(async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      const wins = await invoke<{ path?: string; executable?: string; hwnd?: number | null }[]>("get_active_windows");
+      const target = wins.find((w) => {
+        const exe = (w.executable ?? "").toLowerCase();
+        const p = (w.path ?? "").toLowerCase();
+        return (exe === "antigravity.exe" || p.endsWith("\\antigravity.exe")) && typeof w.hwnd === "number";
+      });
+      if (target?.hwnd) {
+        await invoke("focus_agent_window", { window: target.hwnd });
+        return;
+      }
+    } catch { /* fall back to launch */ }
+    invoke("open_app", { appName: ANTIGRAVITY_KEY, args: null }).catch(() => {});
+  }, []);
   const collapseNotchRef = useRef(collapseNotch);
   collapseNotchRef.current = collapseNotch;
 
@@ -2083,19 +2127,20 @@ function App() {
   const agentWings = !!agentActivity && isNotchWindow && !isHovered && (nectarMode === 'status' || isMusicMode);
 
   const getDynamicWidth = () => {
+    const quitExtra = isHovered && !isHidden && !isMusicMode ? 52 : 0;
     const widgetsRowWidth = isHovered && statusWidgets.left.length + statusWidgets.right.length > 0
-      ? Math.min(200 + Math.max(statusWidgets.left.length, statusWidgets.right.length) * 2 * 65, 530) + dualClockExtra
+      ? Math.min(200 + Math.max(statusWidgets.left.length, statusWidgets.right.length) * 2 * 65, 530) + dualClockExtra + quitExtra
       : 0;
     if (nectarMode === 'agent') return 340;
     if (nectarMode === 'shelf') return Math.max(300, Math.min(120 + shelf.items.length * 70, 460), widgetsRowWidth);
     if (isCalendarMode) return Math.max(settingsCalendarEnabled && showClockColumn ? 480 : settingsCalendarEnabled ? 310 : 270, 140 + dualClockExtra, widgetsRowWidth);
     if (nectarMode === 'command-center' && isHovered) {
       const totalWidgets = Math.max(statusWidgets.left.length, statusWidgets.right.length) * 2;
-      return Math.max(390, Math.min(200 + totalWidgets * 65, 530)) + dualClockExtra;
+      return Math.max(390, Math.min(200 + totalWidgets * 65, 530)) + dualClockExtra + quitExtra;
     }
     if (nectarMode === 'status' && isHovered) {
       const totalWidgets = Math.max(statusWidgets.left.length, statusWidgets.right.length) * 2;
-      return Math.min(200 + totalWidgets * 65, 530) + dualClockExtra;
+      return Math.min(200 + totalWidgets * 65, 530) + dualClockExtra + quitExtra;
     }
     if (isMusicMode && isHovered) return mediaLayout === 'compact' ? 300 : 340;
     if ((showPowerPulse || showLowBatteryPulse || showUpdatePulse) && !isHovered) return 200;
@@ -2301,6 +2346,18 @@ function App() {
                         onAnimateNext={animateNext}
                         sessions={mediaSessions}
                         onNextPanel={cycleNotchMode}
+                        quitButton={
+                          <button
+                            type="button"
+                            className={`notch-quit-dot${quitArmed ? ' armed' : ''}`}
+                            aria-label={quitArmed ? `${t("general.quit")}?` : t("general.quit")}
+                            {...tip(quitArmed ? `${t("general.quit")}?` : t("general.quit"))}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={handleNotchQuitClick}
+                          >
+                            <Power size={13} strokeWidth={2} />
+                          </button>
+                        }
                         onLayoutChange={(layout) => {
                           setMediaLayout(layout);
                           localStorage.setItem("nectar-media-layout", layout);
@@ -2364,6 +2421,16 @@ function App() {
                             <div className="header-visualizer">
                               <Visualizer isPlaying={isPlaying} bars={5} height={18} />
                             </div>
+                            <button
+                              type="button"
+                              className={`notch-quit-dot${quitArmed ? ' armed' : ''}`}
+                              aria-label={quitArmed ? `${t("general.quit")}?` : t("general.quit")}
+                              {...tip(quitArmed ? `${t("general.quit")}?` : t("general.quit"))}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={handleNotchQuitClick}
+                            >
+                              <Power size={13} strokeWidth={2} />
+                            </button>
                           </div>
                         </div>
 
@@ -2539,6 +2606,22 @@ function App() {
                                   {statusWidgets.left.map(renderStatusWidget)}
                                 </motion.div>
                               ) : null}
+                              {!isMusicMode && isHovered && !isHidden && (
+                                <button
+                                  type="button"
+                                  className="notch-ag-btn"
+                                  aria-label="Antigravity"
+                                  {...tip("Antigravity")}
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={openAntigravity}
+                                >
+                                  {antigravityIcon ? (
+                                    <img src={antigravityIcon} alt="Antigravity" draggable={false} />
+                                  ) : (
+                                    <span>A</span>
+                                  )}
+                                </button>
+                              )}
                             </div>
 
                             {/* Center - Time (always visible) */}
@@ -2604,6 +2687,18 @@ function App() {
 
                             {/* Right: album art (music) or battery (command-center, calendar) */}
                             <div className="side-content right">
+                              {!isMusicMode && isHovered && !isHidden && (
+                                <button
+                                  type="button"
+                                  className={`notch-quit-dot${quitArmed ? ' armed' : ''}`}
+                                  aria-label={quitArmed ? `${t("general.quit")}?` : t("general.quit")}
+                                  {...tip(quitArmed ? `${t("general.quit")}?` : t("general.quit"))}
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={handleNotchQuitClick}
+                                >
+                                  <Power size={13} strokeWidth={2} />
+                                </button>
+                              )}
                               {agentWings && !isMusicMode && agentActivity ? (
                                 <AgentDot activity={agentActivity} />
                               ) : isMusicMode && settingsAlbumArtEnabled ? (

@@ -39,6 +39,7 @@ interface CompactMediaPlayerProps {
   onLayoutChange: (layout: 'classic' | 'compact') => void;
   sessions: MediaSession[];
   onNextPanel: (e: React.MouseEvent) => void;
+  quitButton?: React.ReactNode;
 }
 
 const MARQUEE_SPEED = 30;
@@ -122,6 +123,7 @@ export function CompactMediaPlayer({
   onLayoutChange,
   sessions,
   onNextPanel,
+  quitButton,
 }: CompactMediaPlayerProps) {
   const t = useT();
 
@@ -233,6 +235,7 @@ export function CompactMediaPlayer({
         <div className="cmp-visualizer">
           <Visualizer isPlaying={isPlaying} bars={5} height={16} />
         </div>
+        {quitButton}
       </div>
 
       {/* Row 2: Progress bar */}

@@ -635,6 +635,14 @@ pub async fn open_app(app: AppHandle, window: Window, app_name: String, args: Op
         return;
     }
 
+    if app_name == "antigravity" {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let exe = format!(r"{local}\Programs\antigravity\Antigravity.exe");
+            tauri::async_runtime::spawn_blocking(move || launch_path(&exe, None));
+        }
+        return;
+    }
+
     tauri::async_runtime::spawn_blocking(move || launch_path(&app_name, args.as_deref()));
 }
 
@@ -1566,8 +1574,32 @@ fn icon_from_exe_neighbourhood(exe: &str) -> Option<String> {
         .filter(|i| !is_generic_icon(i))
 }
 
+const ICON_CACHE_MAX: usize = 80;
+
+fn insert_icon_cache(
+    cache: &mut std::collections::HashMap<String, String>,
+    key: String,
+    val: String,
+) {
+    if !cache.contains_key(&key) {
+        while cache.len() >= ICON_CACHE_MAX {
+            let Some(evict) = cache.keys().next().cloned() else { break };
+            cache.remove(&evict);
+        }
+    }
+    cache.insert(key, val);
+}
+
 #[tauri::command]
 pub async fn get_app_icon(app: AppHandle, path: String, name: Option<String>, hwnd: Option<isize>) -> Result<Option<String>, String> {
+    let path = if path == "antigravity" {
+        match std::env::var("LOCALAPPDATA") {
+            Ok(local) => format!(r"{local}\Programs\antigravity\Antigravity.exe"),
+            Err(_) => return Ok(None),
+        }
+    } else {
+        path
+    };
     let cache_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let cache_path = cache_dir.join("icons_cache.json");
     let cache_key = get_cache_key(&path, name.as_deref());
@@ -1648,7 +1680,12 @@ pub async fn get_app_icon(app: AppHandle, path: String, name: Option<String>, hw
         let mut map = std::collections::HashMap::new();
         if let Ok(content) = std::fs::read_to_string(&cache_path) {
             if let Ok(existing) = serde_json::from_str::<std::collections::HashMap<String, String>>(&content) {
-                map = existing;
+                for (k, v) in existing {
+                    if map.len() >= ICON_CACHE_MAX {
+                        break;
+                    }
+                    map.insert(k, v);
+                }
             }
         }
         std::sync::Mutex::new(map)
@@ -1685,7 +1722,7 @@ pub async fn get_app_icon(app: AppHandle, path: String, name: Option<String>, hw
             if let Some(scanned) = scanned {
                 let icon = scanned.icon.clone().unwrap();
                 if let Ok(mut c) = cache.lock() {
-                    c.insert(cache_key.clone(), icon.clone());
+                    insert_icon_cache(&mut c, cache_key.clone(), icon.clone());
                 }
                 schedule_icon_cache_save(app.clone());
                 return Ok(Some(icon));
@@ -1704,7 +1741,7 @@ pub async fn get_app_icon(app: AppHandle, path: String, name: Option<String>, hw
         }).await.unwrap_or(None);
 
         if let Some(icon) = pin_icon {
-            if let Ok(mut c) = cache.lock() { c.insert(cache_key.clone(), icon.clone()); }
+            if let Ok(mut c) = cache.lock() { insert_icon_cache(&mut c, cache_key.clone(), icon.clone()); }
             schedule_icon_cache_save(app.clone());
             return Ok(Some(icon));
         }
@@ -1752,7 +1789,7 @@ pub async fn get_app_icon(app: AppHandle, path: String, name: Option<String>, hw
         }).await.unwrap_or(None);
 
         if let Some(base64) = result {
-            if let Ok(mut c) = cache.lock() { c.insert(cache_key.clone(), base64.clone()); }
+            if let Ok(mut c) = cache.lock() { insert_icon_cache(&mut c, cache_key.clone(), base64.clone()); }
             schedule_icon_cache_save(app);
             return Ok(Some(base64));
         }
@@ -1797,7 +1834,7 @@ pub async fn get_app_icon(app: AppHandle, path: String, name: Option<String>, hw
 
         if let Some(base64) = result {
             if let Ok(mut c) = cache.lock() {
-                c.insert(cache_key.clone(), base64.clone());
+                insert_icon_cache(&mut c, cache_key.clone(), base64.clone());
             }
             schedule_icon_cache_save(app);
             return Ok(Some(base64));
@@ -1842,7 +1879,7 @@ pub async fn get_app_icon(app: AppHandle, path: String, name: Option<String>, hw
             }
 
             if let Some(icon) = icon_data {
-                if let Ok(mut lock) = ICON_CACHE.get().unwrap().lock() { lock.insert(ck_clone, icon.clone()); }
+                if let Ok(mut lock) = ICON_CACHE.get().unwrap().lock() { insert_icon_cache(&mut lock, ck_clone, icon.clone()); }
                 CoUninitialize();
                 return Some(icon);
             }
@@ -1879,7 +1916,7 @@ pub async fn get_app_icon(app: AppHandle, path: String, name: Option<String>, hw
 
             if actual_path.to_lowercase().starts_with("shell:") {
                 if let Some(icon) = crate::utils::icon_from_parsing_name(&actual_path) {
-                    if let Ok(mut lock) = ICON_CACHE.get().unwrap().lock() { lock.insert(ck_clone, icon.clone()); }
+                    if let Ok(mut lock) = ICON_CACHE.get().unwrap().lock() { insert_icon_cache(&mut lock, ck_clone, icon.clone()); }
                     CoUninitialize();
                     return Some(icon);
                 }
@@ -1897,7 +1934,7 @@ pub async fn get_app_icon(app: AppHandle, path: String, name: Option<String>, hw
                     base64_icon = icon_from_exe_neighbourhood(&actual_path);
                 }
                 if let Some(ref base64) = base64_icon {
-                    if let Ok(mut lock) = ICON_CACHE.get().unwrap().lock() { lock.insert(ck_clone, base64.clone()); }
+                    if let Ok(mut lock) = ICON_CACHE.get().unwrap().lock() { insert_icon_cache(&mut lock, ck_clone, base64.clone()); }
                 }
                 Some(base64_icon)
             } else { None }
@@ -2443,6 +2480,11 @@ unsafe fn friendly_process_name(path: &str) -> String {
     }
     let name = friendly_process_name_uncached(path);
     if let Ok(mut guard) = cache.lock() {
+        if !guard.contains_key(path) && guard.len() >= 128 {
+            if let Some(evict) = guard.keys().next().cloned() {
+                guard.remove(&evict);
+            }
+        }
         guard.insert(path.to_string(), name.clone());
     }
     name
@@ -2700,6 +2742,7 @@ pub fn clear_volume_mixer_rect() {
 
 pub fn restore_taskbar_and_exit(handle: &AppHandle) {
     SHUTTING_DOWN.store(true, Ordering::Relaxed);
+    crate::on_demand_windows::cancel_overlay_idle_destroy();
     NATIVE_TASKBAR_HIDDEN.store(false, Ordering::SeqCst);
     for (_, w) in handle.webview_windows() {
         let _ = w.hide();
@@ -3141,13 +3184,7 @@ pub async fn capture_window_thumbnail(hwnd: isize, max_width: u32, max_height: u
             if let Some(cache) = crate::state::THUMBNAIL_CACHE.get() {
                 if let Ok(mut guard) = cache.lock() {
                     guard.insert(hwnd_key, (img.clone(), crate::utils::get_now_ms()));
-                    // Prune dead windows if cache size exceeds 15
-                    // Minimized windows (IsWindow == true) are kept intact
-                    if guard.len() > 15 {
-                        guard.retain(|&k, _| {
-                            IsWindow(Some(HWND(k as *mut _))).as_bool()
-                        });
-                    }
+                    crate::services::prune_thumbnail_cache(&mut guard);
                 }
             }
         }

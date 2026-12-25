@@ -464,6 +464,16 @@ unsafe extern "system" fn focus_event_proc(
     if let Some(map) = crate::state::FOCUS_TIMESTAMPS.get() {
         if let Ok(mut guard) = map.lock() {
             guard.insert(hwnd_raw, crate::utils::get_now_ms());
+            if guard.len() > 64 {
+                use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+                guard.retain(|&k, _| unsafe { IsWindow(Some(HWND(k as *mut _))).as_bool() });
+                while guard.len() > 64 {
+                    let Some(&oldest) = guard.iter().min_by_key(|(_, ts)| *ts).map(|(k, _)| k) else {
+                        break;
+                    };
+                    guard.remove(&oldest);
+                }
+            }
         }
     }
 
@@ -501,10 +511,27 @@ unsafe extern "system" fn focus_event_proc(
             if let Some(cache) = crate::state::THUMBNAIL_CACHE.get() {
                 if let Ok(mut guard) = cache.lock() {
                     guard.insert(hwnd_raw, (img, crate::utils::get_now_ms()));
+                    prune_thumbnail_cache(&mut guard);
                 }
             }
         }
     });
+}
+
+const THUMBNAIL_CACHE_MAX: usize = 10;
+
+pub(crate) fn prune_thumbnail_cache(cache: &mut std::collections::HashMap<isize, (String, i64)>) {
+    if cache.len() <= THUMBNAIL_CACHE_MAX {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    cache.retain(|&k, _| unsafe { IsWindow(Some(HWND(k as *mut _))).as_bool() });
+    while cache.len() > THUMBNAIL_CACHE_MAX {
+        let Some(&oldest_key) = cache.iter().min_by_key(|(_, (_, ts))| *ts).map(|(k, _)| k) else {
+            break;
+        };
+        cache.remove(&oldest_key);
+    }
 }
 
 static THUMB_CAPTURE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
@@ -568,12 +595,7 @@ unsafe extern "system" fn thumbnail_capture_proc(
             if let Some(cache) = crate::state::THUMBNAIL_CACHE.get() {
                 if let Ok(mut guard) = cache.lock() {
                     guard.insert(hwnd_raw, (img, crate::utils::get_now_ms()));
-                    if guard.len() > 15 {
-                        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
-                        guard.retain(|&k, _| {
-                            unsafe { IsWindow(Some(HWND(k as *mut _))).as_bool() }
-                        });
-                    }
+                    prune_thumbnail_cache(&mut guard);
                 }
             }
         }
@@ -894,7 +916,6 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
         use windows::Win32::Media::Audio::{IMMDeviceEnumerator, eRender, eConsole};
         use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
         use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager, GlobalSystemMediaTransportControlsSessionPlaybackStatus};
-        use base64::{Engine as _, engine::general_purpose};
         use windows::Storage::Streams::DataReader;
 
         unsafe {
@@ -1039,9 +1060,12 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                     if let (Ok(vol), Ok(muted)) = (aev.GetMasterVolumeLevelScalar(), aev.GetMute()) {
                         let is_muted: bool = muted.into();
                         if (vol - last_volume).abs() > 0.001 || is_muted != last_muted {
+                            let had_initial_volume = last_volume >= 0.0;
                             last_volume = vol; last_muted = is_muted;
                             crate::state::CURRENT_VOLUME.store((vol * 100.0) as u32, Ordering::Relaxed);
-                            crate::on_demand_windows::ensure_overlay(&handle_system, crate::on_demand_windows::OverlayTrigger::Volume { volume: vol, is_muted });
+                            if had_initial_volume {
+                                crate::on_demand_windows::ensure_overlay(&handle_system, crate::on_demand_windows::OverlayTrigger::Volume { volume: vol, is_muted });
+                            }
                             let _ = handle_system.emit("volume-change", VolumeChangeEvent { volume: vol, is_muted });
                             hide_osd("nectar-volume-overlay-enabled");
                         }
@@ -1124,7 +1148,7 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                                                         all_bytes.extend_from_slice(&chunk);
                                                     }
                                                     if all_bytes.is_empty() { return None; }
-                                                    Some(vec![format!("data:{};base64,{}", content_type, general_purpose::STANDARD.encode(all_bytes))])
+                                                    Some(vec![crate::utils::compress_media_artwork(&all_bytes, &content_type)])
                                                 })();
                                                 if artwork.is_none() {
                                                     art_attempts.1 += 1;
@@ -2192,7 +2216,8 @@ fn volume_mixer_physical_rect_for(app: &AppHandle) -> Option<(i32, i32, i32, i32
 /// open. This closes the card once the cursor is off it.
 fn setup_volume_mixer_watchdog(app_handle: AppHandle) {
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(200));
+        let overlay_open = app_handle.get_webview_window("overlay").is_some();
+        std::thread::sleep(Duration::from_millis(if overlay_open { 200 } else { 400 }));
         if SHUTTING_DOWN.load(Ordering::Relaxed) {
             continue;
         }
@@ -2208,6 +2233,9 @@ fn setup_volume_mixer_watchdog(app_handle: AppHandle) {
             if let Some(worker) = MOUSE_WORKER.get() {
                 worker.unpark();
             }
+        }
+        if !overlay_open {
+            continue;
         }
         let Some((rx, ry, rw, rh)) = volume_mixer_physical_rect_for(&app_handle) else {
             continue;
@@ -3202,7 +3230,16 @@ pub fn trigger_app_scan() {
                                         } else { name.clone() };
 
                                         if is_launchable_entry(&name, &path) {
-                                            let icon = if abs_item.is_null() { None } else { crate::utils::icon_from_absolute_pidl(abs_item) };
+                                            // Only pre-extract icons for packaged/UWP/Store entries (AUMID or WindowsApps),
+                                            // which ApplicationFrameHost/stale-path lookups rely on. Win32 exe icons are
+                                            // fetched lazily via get_app_icon into the bounded ICON_CACHE.
+                                            let needs_preloaded_icon = (!path.contains('\\') && !path.contains('/'))
+                                                || path.to_ascii_lowercase().contains("\\windowsapps\\");
+                                            let icon = if !needs_preloaded_icon || abs_item.is_null() {
+                                                None
+                                            } else {
+                                                crate::utils::icon_from_absolute_pidl(abs_item)
+                                            };
                                             // AUMIDs have no exe, storing the id here would make exe matching claim any browser window.
                                             let executable = if path.contains('\\') || path.contains('/') {
                                                 std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).map(|s| s.to_string())
@@ -4081,7 +4118,7 @@ unsafe extern "system" fn display_monitor_proc(
 
 pub fn start_window_style_guard(app: AppHandle) {
     std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_millis(1000));
+        std::thread::sleep(std::time::Duration::from_millis(3000));
         for (label, win) in app.webview_windows() {
             let is_notch = is_notch_label(&label);
             let is_dock = is_dock_label(&label);

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -310,72 +311,22 @@ async fn install_inner(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Startup entry point: always checks so the UI can show an update badge, and
-/// auto-installs only when the user enabled it and the release has aged.
-pub async fn run_startup_check(app: AppHandle) {
-    let auto_update = crate::utils::get_setting_str(&app, "nectar-auto-update").as_deref() == Some("true");
+/// Disabled in this personal fork — never checks or installs external updates.
+pub async fn run_startup_check(_app: AppHandle) {}
 
-    if auto_update {
-        let _ = app.emit("auto-update-status", serde_json::json!({ "status": "checking" }));
-    }
-
-    let ready_to_install = |result: &UpdateCheckResult| prerelease_channel(&app) || release_is_old_enough(result);
-
-    let result = match check(&app, false).await {
-        Ok(result) => result,
-        Err(_) => {
-            if auto_update {
-                let _ = app.emit("auto-update-status", serde_json::json!({ "status": "done" }));
-            }
-            return;
-        }
-    };
-
-    let _ = app.emit("update-available", &result);
-
-    if !result.available {
-        if auto_update {
-            let _ = app.emit("auto-update-status", serde_json::json!({ "status": "done" }));
-        }
-        return;
-    }
-
-    if auto_update && ready_to_install(&result) && !is_installed_copy() {
-        crate::diagnostics::log("auto-update: skipping silent install, this copy is not installed (portable or development build); leaving update available");
-        let _ = app.emit("auto-update-status", serde_json::json!({ "status": "done" }));
-    } else if auto_update && ready_to_install(&result) && install_needs_unavailable_elevation() {
-        crate::diagnostics::log("auto-update: skipping silent install, all-users install needs elevation this process doesn't have; leaving update available for manual install");
-        let _ = app.emit("auto-update-status", serde_json::json!({ "status": "done" }));
-    } else if auto_update && ready_to_install(&result) {
-        // On Windows this never returns: the installer exits the process.
-        if install(&app).await.is_err() {
-            let _ = app.emit("auto-update-status", serde_json::json!({ "status": "done" }));
-        }
-    } else if auto_update {
-        let _ = app.emit("auto-update-status", serde_json::json!({ "status": "done" }));
-    }
+#[tauri::command]
+pub async fn check_for_updates(_app: AppHandle, _force: bool) -> Result<UpdateCheckResult, String> {
+    Ok(UpdateCheckResult::default())
 }
 
 #[tauri::command]
-pub async fn check_for_updates(app: AppHandle, force: bool) -> Result<UpdateCheckResult, String> {
-    let result = check(&app, force).await?;
-    let _ = app.emit("update-available", &result);
-    Ok(result)
+pub async fn install_update(_app: AppHandle) -> Result<(), String> {
+    Err("Updates are disabled in this fork.".to_string())
 }
 
 #[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), String> {
-    install(&app).await
-}
-
-#[tauri::command]
-pub fn get_update_state(app: AppHandle) -> UpdateCheckResult {
-    if let Ok(cached) = LAST_CHECK.lock() {
-        if let Some(result) = cached.as_ref() {
-            return result.clone();
-        }
-    }
-    result_from_state(&read_state(&app))
+pub fn get_update_state(_app: AppHandle) -> UpdateCheckResult {
+    UpdateCheckResult::default()
 }
 
 fn parse_rfc3339_utc(value: &str) -> Option<i64> {

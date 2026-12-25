@@ -2851,3 +2851,94 @@ img {
     margin-right: 6px;
     color: var(--nectar-text-muted, rgba(255, 255, 255, 0.6));
 }
+
+/* Monochrome Apple-style Power button (mirror-symmetric to Antigravity button) */
+.notch-quit-dot {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    color: var(--nectar-text, #ffffff);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    opacity: 0.72;
+    transition: background 0.16s ease, color 0.14s ease, opacity 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+}
+
+.side-content.right .notch-quit-dot {
+    margin-right: 2px;
+}
+
+.notch-quit-dot:hover {
+    opacity: 1;
+    background: var(--nectar-group-bg, rgba(255, 255, 255, 0.12));
+    transform: scale(1.06);
+}
+
+.notch-quit-dot:active {
+    transform: scale(0.92);
+}
+
+.notch-quit-dot.armed {
+    opacity: 1;
+    background: var(--nectar-group-bg, rgba(255, 255, 255, 0.22));
+    box-shadow: 0 0 0 1px var(--nectar-border, rgba(255, 255, 255, 0.5));
+}
+
+/* Antigravity quick-focus/launch button beside weather in left wing */
+.notch-ag-btn {
+    flex: none;
+    margin-left: 2px;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    overflow: hidden;
+    opacity: 0.86;
+    transition: background 0.16s ease, border-color 0.16s ease, opacity 0.16s ease, transform 0.14s ease;
+}
+
+.notch-ag-btn img {
+    width: 13px;
+    height: 13px;
+    object-fit: contain;
+    display: block;
+}
+
+.notch-ag-btn:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.22);
+    border-color: rgba(255, 255, 255, 0.3);
+    transform: scale(1.1);
+}
+
+.notch-ag-btn:active {
+    transform: scale(0.92);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .marquee-content.should-animate,
+    .premium-title.marquee,
+    .cmp-marquee,
+    .shelf-panel.drop-active,
+    .agent-dot.working,
+    .agent-dot.tool,
+    .agent-dot.needs_input {
+        animation: none !important;
+    }
+}
