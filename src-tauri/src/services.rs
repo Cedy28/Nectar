@@ -1321,8 +1321,9 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                 // Checked every tick, the foreground hwnd doesn't change on maximize so the adaptive dock
                 // would wait for the 3s refresh.
                 let fg_is_maximized = !hwnd.is_invalid() && IsZoomed(hwnd).as_bool();
+                let heartbeat = last_emit.elapsed() >= Duration::from_secs(3);
 
-                if !hwnd.is_invalid() && (hwnd != last_hwnd || fg_is_maximized != last_fg_maximized || last_emit.elapsed() >= Duration::from_secs(3)) {
+                if !hwnd.is_invalid() && (hwnd != last_hwnd || fg_is_maximized != last_fg_maximized || heartbeat) {
                     last_hwnd = hwnd;
                     last_fg_maximized = fg_is_maximized;
                     let mut class_name = [0u8; 256];
@@ -1412,7 +1413,11 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                                         if let Some(nr) = crate::state::notch_rects().lock().ok().and_then(|m| m.get("main").copied()) {
                                             {
                                                 let scale = cached_scale;
-                                                let n_left = (nr.x as f64 * scale) as i32;
+                                                let win_x = crate::state::main_window_rects().lock().ok()
+                                                    .and_then(|m| m.get("main").copied())
+                                                    .map(|(p, _)| p.x)
+                                                    .unwrap_or(screen_rect.left);
+                                                let n_left = win_x + (nr.x as f64 * scale) as i32;
                                                 let n_right = n_left + (nr.width as f64 * scale) as i32;
                                                 let res_h = (36.0 * scale) as i32;
                                                 let trigger_y = screen_rect.top + res_h;
@@ -1498,8 +1503,12 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                         crate::state::dock_overlap_rect(label)
                             .is_some_and(|dr| cover.rects.iter().any(|r| rect_hits_dock(r, mx, cover.bottom, dr, cached_scale)))
                     } else {
+                        let win_x = crate::state::main_window_rects().lock().ok()
+                            .and_then(|m| m.get(label).copied())
+                            .map(|(p, _)| p.x)
+                            .unwrap_or(mx);
                         crate::state::notch_rects().lock().ok().and_then(|m| m.get(label).copied())
-                            .is_some_and(|nr| cover.rects.iter().any(|r| rect_hits_notch(r, mx, my, nr, cached_scale)))
+                            .is_some_and(|nr| cover.rects.iter().any(|r| rect_hits_notch(r, win_x, my, nr, cached_scale)))
                     })
                 };
                 if !fg_on("dock") {
@@ -1528,7 +1537,7 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                 crate::state::set_overlap(crate::state::notch_overlap(), "main", if should_notch_overlap { 1 } else { 0 });
                 let shell_on_dock = shell_on("dock");
                 CURRENT_FOREGROUND_SHELL_ON_DOCK.store(shell_on_dock, Ordering::Relaxed);
-                if Some(shell_on_dock) != last_dock_shell_surface || last_emit.elapsed() >= Duration::from_secs(3) {
+                if Some(shell_on_dock) != last_dock_shell_surface || heartbeat {
                     let _ = handle_visibility.emit_to("dock", "dock-shell-surface", shell_on_dock);
                     last_dock_shell_surface = Some(shell_on_dock);
                 }
@@ -1540,24 +1549,23 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                 };
                 let fullscreen_on_dock = fullscreen_on("dock");
                 CURRENT_FOREGROUND_FULLSCREEN_ON_DOCK.store(fullscreen_on_dock, Ordering::Relaxed);
-                if Some(fullscreen_on_dock) != last_dock_fullscreen || last_emit.elapsed() >= Duration::from_secs(3) {
+                if Some(fullscreen_on_dock) != last_dock_fullscreen || heartbeat {
                     let _ = handle_visibility.emit_to("dock", "dock-fullscreen", fullscreen_on_dock);
                     last_dock_fullscreen = Some(fullscreen_on_dock);
                 }
                 let fullscreen_on_notch = fullscreen_on("main");
                 crate::state::set_flag(crate::state::notch_fullscreen(), "main", fullscreen_on_notch);
-                if Some(fullscreen_on_notch) != last_notch_fullscreen || last_emit.elapsed() >= Duration::from_secs(3) {
+                if Some(fullscreen_on_notch) != last_notch_fullscreen || heartbeat {
                     let _ = handle_visibility.emit_to("main", "notch-fullscreen", fullscreen_on_notch);
                     last_notch_fullscreen = Some(fullscreen_on_notch);
                 }
 
-                if Some(effective_dock_overlap) != last_dock_overlap || last_emit.elapsed() >= Duration::from_secs(3) {
+                if Some(effective_dock_overlap) != last_dock_overlap || heartbeat {
                     let _ = handle_visibility.emit_to("dock", "dock-overlap", effective_dock_overlap);
                     last_dock_overlap = Some(effective_dock_overlap);
-                    last_emit = Instant::now();
                 }
 
-                if Some(should_notch_overlap) != last_notch_overlap || last_emit.elapsed() >= Duration::from_secs(3) {
+                if Some(should_notch_overlap) != last_notch_overlap || heartbeat {
                     let _ = handle_visibility.emit_to("main", "notch-overlap", should_notch_overlap);
                     last_notch_overlap = Some(should_notch_overlap);
                 }
@@ -1604,8 +1612,12 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                                     rect.left < d_right - 4 && rect.right > d_left + 4 && rect.bottom > trigger_y + 4
                                 })
                             } else {
+                                let win_x = crate::state::main_window_rects().lock().ok()
+                                    .and_then(|m| m.get(&label).copied())
+                                    .map(|(p, _)| p.x)
+                                    .unwrap_or(mx);
                                 crate::state::notch_rects().lock().ok().and_then(|m| m.get(&label).copied()).is_some_and(|nr| {
-                                    let n_left = mx + (nr.x as f64 * cached_scale) as i32;
+                                    let n_left = win_x + (nr.x as f64 * cached_scale) as i32;
                                     let n_right = n_left + (nr.width as f64 * cached_scale) as i32;
                                     let trigger_y = screen.top + (36.0 * cached_scale) as i32;
                                     rect.left < n_right - 4 && rect.right > n_left + 4 && rect.top < trigger_y - 4
@@ -1628,9 +1640,12 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
 
                 // Maximized signal for the adaptive dock. Not tied to dock visibility so init_dock can send the current value.
                 CURRENT_FOREGROUND_MAXIMIZED.store(should_maximized, Ordering::Relaxed);
-                if Some(should_maximized) != last_dock_maximized || last_emit.elapsed() >= Duration::from_secs(3) {
+                if Some(should_maximized) != last_dock_maximized || heartbeat {
                     let _ = handle_visibility.emit_to("dock", "dock-maximized", should_maximized);
                     last_dock_maximized = Some(should_maximized);
+                }
+                if heartbeat {
+                    last_emit = now;
                 }
 
                 // Update full-screen visibility (hides TopBar/Corners)
@@ -1689,9 +1704,19 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
 
 static DDC_FOUND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static DDC_APPLIED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DDC_COOLDOWN_UNTIL_MS: AtomicI64 = AtomicI64::new(0);
+const DDC_COOLDOWN_MS: i64 = 60_000;
+
+fn should_skip_ddc(now_ms: i64, cooldown_until_ms: i64) -> bool {
+    now_ms < cooldown_until_ms
+}
 
 /// Returns how many external monitors were found and how many took the new value.
 fn set_physical_monitors_brightness(brightness: u32) -> (u32, u32) {
+    let now = get_now_ms();
+    if should_skip_ddc(now, DDC_COOLDOWN_UNTIL_MS.load(Ordering::Relaxed)) {
+        return (0, 0);
+    }
     DDC_FOUND.store(0, Ordering::Relaxed);
     DDC_APPLIED.store(0, Ordering::Relaxed);
     unsafe {
@@ -1802,7 +1827,13 @@ fn set_physical_monitors_brightness(brightness: u32) -> (u32, u32) {
             LPARAM(brightness as isize),
         );
     }
-    (DDC_FOUND.load(Ordering::Relaxed), DDC_APPLIED.load(Ordering::Relaxed))
+    let result = (DDC_FOUND.load(Ordering::Relaxed), DDC_APPLIED.load(Ordering::Relaxed));
+    if result.0 > 0 && result.1 == 0 {
+        DDC_COOLDOWN_UNTIL_MS.store(now + DDC_COOLDOWN_MS, Ordering::Relaxed);
+    } else if result.1 > 0 {
+        DDC_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
+    }
+    result
 }
 
 /// Keeps external monitors working when the laptop WMI setup fails.
@@ -1958,8 +1989,17 @@ fn edge_dwell_met(entered: &AtomicI64, inside: bool, now: i64, dwell_ms: i64) ->
     let since = entered.load(Ordering::Relaxed);
     if since == 0 {
         entered.store(now, Ordering::Relaxed);
+        if dwell_ms > 0 {
+            TOP_EDGE_PENDING.store(true, Ordering::Relaxed);
+            return false;
+        }
+        return true;
     }
-    dwell_ms <= 0 || (since != 0 && now - since >= dwell_ms)
+    if dwell_ms <= 0 || now - since >= dwell_ms {
+        return true;
+    }
+    TOP_EDGE_PENDING.store(true, Ordering::Relaxed);
+    false
 }
 static MH_RIGHT_EXPIRY_MS: AtomicI64 = AtomicI64::new(0);
 static MH_LAST_MONITOR_UPDATE_MS: AtomicI64 = AtomicI64::new(0);
@@ -2159,7 +2199,7 @@ fn start_mouse_worker(app_handle: AppHandle) {
             // One panic here would leave every window click-through until a restart.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { process_mouse_move(&app_handle, cursor) }));
             MOUSE_WORKER_LAST_MS.store(now_ms(), Ordering::Relaxed);
-            std::thread::sleep(Duration::from_millis(32));
+            std::thread::sleep(Duration::from_millis(10));
         });
     if let Ok(worker) = worker {
         let _ = MOUSE_WORKER.set(worker.thread().clone());
@@ -2203,7 +2243,7 @@ fn volume_mixer_physical_rect_for(app: &AppHandle) -> Option<(i32, i32, i32, i32
     let ov_win = app.get_webview_window("overlay")?;
     let monitor = ov_win.primary_monitor().ok().flatten()?;
     let scale = monitor.scale_factor();
-    let pos = monitor.position();
+    let pos = ov_win.outer_position().unwrap_or_else(|_| *monitor.position());
     Some((
         pos.x + (x * scale) as i32,
         pos.y + (y * scale) as i32,
@@ -2654,7 +2694,7 @@ unsafe fn process_mouse_move(app_handle: &AppHandle, cursor: windows::Win32::Fou
             };
             let edge_dwell = crate::utils::get_setting_str(app_handle, "nectar-edge-delay")
                 .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or(300)
+                .unwrap_or(120)
                 .clamp(0, 3000);
             let volume_right = side_of("nectar-volume-side", "left");
             let brightness_right = side_of("nectar-brightness-side", "right");
@@ -2676,7 +2716,7 @@ unsafe fn process_mouse_move(app_handle: &AppHandle, cursor: windows::Win32::Fou
                         let mp = m.position();
                         let sc = m.scale_factor() * overlay_nectar_scale;
                         let nw = (42.0 * sc) as i32;
-                        let nh = (196.0 * sc) as i32;
+                        let nh = (220.0 * sc) as i32;
                         let nx = if volume_right { mp.x + ms.width as i32 - nw } else { mp.x };
                         let ny = mp.y + (ms.height as i32 / 2) - (nh / 2);
                         cursor.x >= nx && cursor.x <= nx + nw && cursor.y >= ny && cursor.y <= ny + nh
@@ -2732,7 +2772,7 @@ unsafe fn process_mouse_move(app_handle: &AppHandle, cursor: windows::Win32::Fou
                         let mp = m.position();
                         let sc = m.scale_factor() * overlay_nectar_scale;
                         let nw = (42.0 * sc) as i32;
-                        let nh = (196.0 * sc) as i32;
+                        let nh = (220.0 * sc) as i32;
                         let nx = mp.x;
                         let ny = mp.y + (ms.height as i32 / 2) - (nh / 2);
                         cursor.x >= nx && cursor.x <= nx + nw && cursor.y >= ny && cursor.y <= ny + nh
@@ -3365,22 +3405,72 @@ fn collect_shortcuts(dir: &std::path::Path, apps: &mut Vec<AppInfo>, depth: i32)
     }
 }
 
+const COMPACT_OVERLAY_HEIGHT: f64 = 300.0;
+
+pub(crate) fn overlay_window_bounds(
+    m_pos_x: i32,
+    m_pos_y: i32,
+    m_size_w: u32,
+    m_size_h: u32,
+    nectar_scale: f64,
+    scale: f64,
+) -> (i32, i32, u32, u32) {
+    let height = ((COMPACT_OVERLAY_HEIGHT * nectar_scale * scale).round() as u32).min(m_size_h);
+    let top = m_pos_y + ((m_size_h - height) / 2) as i32;
+    (m_pos_x, top, m_size_w, height)
+}
+
 pub fn sync_overlays(app: &AppHandle) {
     // Don't reposition while splash is playing
     if crate::state::OVERLAY_IN_SPLASH.load(Ordering::Relaxed) {
         return;
     }
-    // Full-screen overlay — notches render at left/right edges via CSS
-    // The window covers the entire primary monitor so it never needs repositioning
+    // Compact vertically-centered band covering left/right volume & brightness pills
     if let Some(ov_win) = app.get_webview_window("overlay") {
         if let Ok(Some(monitor)) = ov_win.primary_monitor() {
             let size = monitor.size();
             let pos = monitor.position();
-            let _ = ov_win.set_position(tauri::PhysicalPosition::new(pos.x, pos.y));
-            let _ = ov_win.set_size(tauri::PhysicalSize::new(size.width, size.height));
+            let scale = monitor.scale_factor();
+            let nectar_scale = crate::utils::get_nectar_scale(app);
+            let (x, y, w, h) = overlay_window_bounds(pos.x, pos.y, size.width, size.height, nectar_scale, scale);
+            let _ = ov_win.set_position(tauri::PhysicalPosition::new(x, y));
+            let _ = ov_win.set_size(tauri::PhysicalSize::new(w, h));
         }
         if let Ok(hwnd) = ov_win.hwnd() { re_assert_topmost(hwnd); }
     }
+}
+
+const COMPACT_NOTCH_WINDOW_WIDTH: f64 = 900.0;
+
+pub(crate) fn notch_window_bounds(
+    corners_enabled: bool,
+    notch_offset: f64,
+    m_pos_x: i32,
+    m_size_w: u32,
+    nectar_scale: f64,
+    scale: f64,
+) -> (i32, u32) {
+    if corners_enabled || notch_offset != 0.0 {
+        return (m_pos_x, m_size_w);
+    }
+    let width = ((COMPACT_NOTCH_WINDOW_WIDTH * nectar_scale * scale).round() as u32).min(m_size_w);
+    let left = m_pos_x + ((m_size_w - width) / 2) as i32;
+    (left, width)
+}
+
+pub(crate) fn resolve_notch_window_bounds(
+    app: &AppHandle,
+    m_pos_x: i32,
+    m_size_w: u32,
+    nectar_scale: f64,
+    scale: f64,
+) -> (i32, u32) {
+    let corners_enabled = crate::utils::get_setting_str(app, "nectar-corners-enabled")
+        .as_deref() == Some("true");
+    let notch_offset = crate::utils::get_setting_str(app, "nectar-notch-offset")
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    notch_window_bounds(corners_enabled, notch_offset, m_pos_x, m_size_w, nectar_scale, scale)
 }
 
 pub fn register_appbar(window: tauri::WebviewWindow) {
@@ -3407,9 +3497,9 @@ pub fn register_appbar(window: tauri::WebviewWindow) {
 
             crate::state::set_flag(crate::state::main_appbar_registered(), &label, true);
 
-            let target_left = m_pos.x;
+            let (target_left, target_w) = resolve_notch_window_bounds(window.app_handle(), m_pos.x, m_size.width, nectar_scale, scale);
             let target_top = m_pos.y;
-            let target_width = m_size.width as i32;
+            let target_width = target_w as i32;
 
             let mut current_rect = RECT::default();
             let mut already_positioned = false;
@@ -3893,11 +3983,11 @@ pub fn create_monitor_window(app: &AppHandle, kind: crate::types::WindowKind, la
 
         match kind {
             crate::types::WindowKind::Dock => {
-                let mode = crate::utils::get_setting_str(&app, "nectar-dock-mode").unwrap_or_else(|| "smart".to_string());
+                let mode = crate::monitors::resolve_mode_for_label(&app, kind, window.label());
                 crate::commands::init_dock_window(&app, window, &mode).await;
             }
             crate::types::WindowKind::Notch => {
-                let mode = crate::utils::get_setting_str(&app, "nectar-notch-mode").unwrap_or_else(|| "fixed".to_string());
+                let mode = crate::monitors::resolve_mode_for_label(&app, kind, window.label());
                 crate::commands::init_notch_window(&app, window, &mode).await;
             }
         }
@@ -4321,5 +4411,45 @@ mod tests {
         assert!(!is_helper_name("Brave"));
         assert!(!is_launchable_entry("Docs", "https://example.com"));
         assert!(is_launchable_entry("Brave", r"C:\Program Files\Brave\brave.exe"));
+    }
+
+    #[test]
+    fn ddc_cooldown_skips_retries_until_expiry() {
+        assert!(super::should_skip_ddc(10_000, 60_000));
+        assert!(!super::should_skip_ddc(60_000, 60_000));
+        assert!(!super::should_skip_ddc(61_000, 60_000));
+        assert!(!super::should_skip_ddc(10_000, 0));
+    }
+
+    #[test]
+    fn notch_window_bounds_shrinks_and_centers_when_corners_disabled() {
+        assert_eq!(super::notch_window_bounds(false, 0.0, 0, 1920, 1.0, 1.0), (510, 900));
+        assert_eq!(super::notch_window_bounds(false, 0.0, 1920, 1920, 1.0, 1.0), (2430, 900));
+        assert_eq!(super::notch_window_bounds(false, 0.0, 0, 800, 1.0, 1.0), (0, 800));
+        // Corners or manual horizontal offset keep full monitor width so nothing clips.
+        assert_eq!(super::notch_window_bounds(true, 0.0, 0, 1920, 1.0, 1.0), (0, 1920));
+        assert_eq!(super::notch_window_bounds(false, 40.0, 0, 1920, 1.0, 1.0), (0, 1920));
+    }
+
+    #[test]
+    fn edge_dwell_met_marks_pending_until_elapsed() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let entered = AtomicI64::new(0);
+        super::TOP_EDGE_PENDING.store(false, Ordering::Relaxed);
+        assert!(!super::edge_dwell_met(&entered, true, 1000, 120));
+        assert!(super::TOP_EDGE_PENDING.load(Ordering::Relaxed));
+        super::TOP_EDGE_PENDING.store(false, Ordering::Relaxed);
+        assert!(!super::edge_dwell_met(&entered, true, 1080, 120));
+        assert!(super::TOP_EDGE_PENDING.load(Ordering::Relaxed));
+        assert!(super::edge_dwell_met(&entered, true, 1120, 120));
+        assert!(!super::edge_dwell_met(&entered, false, 1200, 120));
+        assert_eq!(entered.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn overlay_window_bounds_centers_compact_band_vertically() {
+        assert_eq!(super::overlay_window_bounds(0, 0, 1920, 1080, 1.0, 1.0), (0, 390, 1920, 300));
+        assert_eq!(super::overlay_window_bounds(0, 0, 1920, 1200, 1.0, 1.25), (0, 412, 1920, 375));
+        assert_eq!(super::overlay_window_bounds(1920, 100, 1920, 240, 1.0, 1.0), (1920, 100, 1920, 240));
     }
 }

@@ -31,6 +31,8 @@ interface Props {
   onBack: () => void;
   onOpenWindowsSettings: () => void;
   tip?: (text: string | undefined) => Record<string, unknown>;
+  bluetoothEnabled?: boolean;
+  onToggleBluetooth?: () => void;
 }
 
 const REFRESH_MS = 6000;
@@ -118,7 +120,7 @@ function AppVolumes() {
   );
 }
 
-export function ConnectionsView({ kind, onBack, onOpenWindowsSettings, tip = () => ({}) }: Props) {
+export function ConnectionsView({ kind, onBack, onOpenWindowsSettings, tip = () => ({}), bluetoothEnabled, onToggleBluetooth }: Props) {
   const [networks, setNetworks] = useState<WifiNetwork[] | null>(null);
   const [devices, setDevices] = useState<BluetoothDeviceInfo[] | null>(null);
   const [outputs, setOutputs] = useState<OutputDevice[] | null>(null);
@@ -207,6 +209,17 @@ export function ConnectionsView({ kind, onBack, onOpenWindowsSettings, tip = () 
           <ChevronLeft size={16} />
         </button>
         <span className="cv-title">{title}</span>
+        {kind === "bluetooth" && onToggleBluetooth && (
+          <button
+            type="button"
+            className={`cv-bt-toggle${bluetoothEnabled ? " on" : ""}`}
+            onClick={(e) => { e.stopPropagation(); onToggleBluetooth(); }}
+            aria-pressed={!!bluetoothEnabled}
+            aria-label={t("cc.bluetooth")}
+          >
+            {bluetoothEnabled ? t("common.on") : t("common.off")}
+          </button>
+        )}
         <button className="cv-link" onClick={onOpenWindowsSettings}>{t("connections.windowsSettings")}</button>
       </div>
 

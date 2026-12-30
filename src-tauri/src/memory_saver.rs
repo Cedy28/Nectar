@@ -13,11 +13,11 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-const SETTLE_MS: i64 = 3_000;
+const SETTLE_MS: i64 = 10_000;
 
-const RETRIM_MS: i64 = 30_000;
+const RETRIM_MS: i64 = 90_000;
 
-const MEDIA_RETRIM_MS: i64 = 60_000;
+const MEDIA_RETRIM_MS: i64 = 180_000;
 
 const STARTUP_GRACE_MS: i64 = 8_000;
 

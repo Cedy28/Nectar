@@ -91,10 +91,31 @@ pub fn resolve_mode_for_label(app: &AppHandle, kind: WindowKind, label: &str) ->
     map.get(&monitor_id).cloned().map(normalize).unwrap_or(default_mode)
 }
 
+fn should_store_global_mode(monitor_count: usize) -> bool {
+    monitor_count <= 1
+}
+
 /// Sets the mode override for whichever monitor a window is currently on,
 /// so an in-notch/in-dock mode switcher affects only that screen.
+/// On single-monitor setups, updates the global setting directly so Settings
+/// and Control Center stay in sync (and clears any stale per-monitor entry).
 pub fn set_mode_for_label(app: &AppHandle, kind: WindowKind, label: &str, mode: &str) -> Result<(), String> {
-    let (_, map_key) = mode_setting_keys(kind);
+    let (default_key, map_key) = mode_setting_keys(kind);
+    let monitor_count = app.available_monitors().map(|m| m.len()).unwrap_or(0);
+    if should_store_global_mode(monitor_count) {
+        if let Some(monitor_id) = monitor_for_window_label(app, kind, label).and_then(|m| m.name().cloned()) {
+            if let Some(mut map) = get_setting_str(app, map_key)
+                .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
+            {
+                if map.remove(&monitor_id).is_some() {
+                    let json = serde_json::to_string(&map).map_err(|e| e.to_string())?;
+                    crate::commands::save_setting(app.clone(), map_key.to_string(), serde_json::Value::String(json))?;
+                }
+            }
+        }
+        return crate::commands::save_setting(app.clone(), default_key.to_string(), serde_json::Value::String(mode.to_string()));
+    }
+
     let monitor = monitor_for_window_label(app, kind, label).ok_or("no monitor for this window")?;
     let monitor_id = monitor.name().cloned().ok_or("monitor has no stable id")?;
 
@@ -122,6 +143,19 @@ pub fn list_monitors(app: &AppHandle) -> Vec<MonitorInfo> {
             is_primary: i == primary_index,
         }
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_store_global_mode;
+
+    #[test]
+    fn single_monitor_mode_writes_global_setting() {
+        assert!(should_store_global_mode(0));
+        assert!(should_store_global_mode(1));
+        assert!(!should_store_global_mode(2));
+        assert!(!should_store_global_mode(3));
+    }
 }
 
 fn desired_extra_windows(app: &AppHandle, kind: WindowKind, monitors: &[Monitor]) -> HashMap<String, Monitor> {

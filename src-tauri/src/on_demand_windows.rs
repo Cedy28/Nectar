@@ -20,7 +20,7 @@ static PENDING_OVERLAY_TRIGGER: Mutex<Option<OverlayTrigger>> = Mutex::new(None)
 static WAITING_FOR_PAINT: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
 const PAINT_WAIT: Duration = Duration::from_millis(2500);
-const OVERLAY_IDLE_DESTROY: Duration = Duration::from_secs(20);
+const OVERLAY_IDLE_DESTROY: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum OverlayTrigger {
@@ -111,7 +111,7 @@ fn build_overlay(app: &AppHandle) -> Option<WebviewWindow> {
         WebviewUrl::App("overlay.html?nosplash=1".into()),
     )
     .title("Overlay")
-    .inner_size(1920.0, 1080.0)
+    .inner_size(1920.0, 300.0)
     .position(0.0, 0.0)
     .decorations(false)
     .transparent(true)

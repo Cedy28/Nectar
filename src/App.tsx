@@ -70,7 +70,7 @@ import { setVisibleInterval } from "./hooks/visibleInterval";
 
 // One critically damped spring for the notch's width, height and corners, so the shape settles
 // together without overshooting or wobbling.
-const SHELL_SPRING = { type: "spring", stiffness: 400, damping: 40 } as const;
+const SHELL_SPRING = { type: "spring", stiffness: 480, damping: 36 } as const;
 
 // Timer chime, synthesized with Web Audio so there's no asset. The context is made on the
 // Start click so autoplay lets it play when the timer ends.
@@ -789,7 +789,10 @@ const ANTIGRAVITY_KEY = "antigravity";
   const { temperature, weatherCondition, weatherIcon: WeatherIcon, cityName, tempUnit } = useWeather(settingsWeatherEnabled);
 
   const refreshNotchMode = () => {
-    invoke<string>('get_notch_mode_for_window').then(setNotchMode).catch(() => {});
+    invoke<string>('get_notch_mode_for_window').then((mode) => {
+      setNotchMode(mode);
+      if (windowLabel === 'main') localStorage.setItem("nectar-notch-mode", mode);
+    }).catch(() => {});
   };
 
   const refreshDockMode = () => {
@@ -1834,16 +1837,19 @@ const ANTIGRAVITY_KEY = "antigravity";
 
   const toggleNotchModeSetting = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation();
+    const prevMode = notchMode;
     const nextMode = notchMode === "fixed" ? "smart" : notchMode === "smart" ? "peek" : "fixed";
     setNotchMode(nextMode);
     tourSignalRef.current('mode');
     try {
       await invoke("set_notch_mode_for_window", { mode: nextMode });
+      if (windowLabel === 'main') localStorage.setItem("nectar-notch-mode", nextMode);
       await invoke("change_notch_mode", { mode: nextMode });
     } catch (err) {
+      setNotchMode(prevMode);
       console.error("Failed to change notch mode:", err);
     }
-  }, [notchMode]);
+  }, [notchMode, windowLabel]);
 
   const handleBluetoothRightClick = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -2801,7 +2807,7 @@ const ANTIGRAVITY_KEY = "antigravity";
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0, transition: { duration: 0.1 } }}
-                    transition={{ type: "spring", stiffness: 400, damping: 30, delay: 0.12 }}
+                    transition={{ type: "spring", stiffness: 440, damping: 32, delay: 0.03 }}
                   >
                     {showConnections && (
                       <ConnectionsView
@@ -2809,6 +2815,8 @@ const ANTIGRAVITY_KEY = "antigravity";
                         onBack={() => setCcView('main')}
                         onOpenWindowsSettings={() => { invoke(ccView === 'wifi' ? 'open_wifi_settings' : ccView === 'audio' ? 'open_sound_settings' : 'open_bluetooth_settings'); }}
                         tip={tip}
+                        bluetoothEnabled={bluetoothEnabled}
+                        onToggleBluetooth={toggleBluetooth}
                       />
                     )}
 

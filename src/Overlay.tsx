@@ -8,7 +8,7 @@ import { useSettingsSync } from "./hooks/useSettingsSync";
 import { useTrailingThrottle } from "./hooks/useTrailingThrottle";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { Check, ChevronRight } from "lucide-react";
+import { Bluetooth, Check, ChevronRight, Plus, X } from "lucide-react";
 import { AudioOutputIcon, MixerIcon, SpeakerIcon } from "./icons";
 import { useT } from "./i18n";
 import "./Overlay.css";
@@ -31,6 +31,12 @@ interface OutputDevice {
   id: string;
   name: string;
   is_default: boolean;
+}
+
+interface BluetoothDeviceInfo {
+  id: string;
+  name: string;
+  connected: boolean;
 }
 
 function MixerTile({
@@ -162,11 +168,12 @@ const DEVICES_PANEL_WIDTH =
   MIXER_MAX_COLUMNS * MIXER_COLUMN_WIDTH +
   (MIXER_MAX_COLUMNS - 1) * MIXER_COLUMN_GAP;
 
-type PanelView = "mixer" | "devices";
+type PanelView = "mixer" | "devices" | "bluetooth";
 
 // Last session list, so reopening renders at the right width.
 let lastKnownSessions: AudioSession[] = [];
 let lastKnownDevices: OutputDevice[] = [];
+let lastKnownBtDevices: BluetoothDeviceInfo[] = [];
 
 type Side = "left" | "right";
 const asSide = (value: string | null, fallback: Side): Side => (value === "left" || value === "right" ? value : fallback);
@@ -204,6 +211,11 @@ function VolumeNotch({
   const [devicesLoaded, setDevicesLoaded] = useState(false);
   const [devicesError, setDevicesError] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const [btEnabled, setBtEnabled] = useState(true);
+  const [btDevices, setBtDevices] = useState<BluetoothDeviceInfo[]>(lastKnownBtDevices);
+  const [btLoaded, setBtLoaded] = useState(false);
+  const [btError, setBtError] = useState(false);
+  const [btConfirmRemove, setBtConfirmRemove] = useState<string | null>(null);
 
   // Panel width follows the app count (empty state keeps room for the message).
   const mixerColumns =
@@ -212,7 +224,7 @@ function VolumeNotch({
     MIXER_PANEL_PADDING * 2 +
     mixerColumns * MIXER_COLUMN_WIDTH +
     (mixerColumns - 1) * MIXER_COLUMN_GAP;
-  const panelWidth = view === "devices" ? DEVICES_PANEL_WIDTH : mixerPanelWidth;
+  const panelWidth = view === "mixer" ? mixerPanelWidth : DEVICES_PANEL_WIDTH;
   const currentDevice = devices.find((d) => d.is_default);
 
   // The same buttons open the panel on their view, or close it when it's already showing.
@@ -294,11 +306,39 @@ function VolumeNotch({
       });
   }, []);
 
+  const refreshBluetooth = useCallback(() => {
+    invoke<boolean>("get_bluetooth_state").then(setBtEnabled).catch(() => {});
+    invoke<BluetoothDeviceInfo[]>("bluetooth_devices")
+      .then((list) => {
+        lastKnownBtDevices = list;
+        setBtDevices(list);
+        setBtLoaded(true);
+        setBtError(false);
+      })
+      .catch(() => {
+        setBtLoaded(true);
+        setBtError(true);
+      });
+  }, []);
+
+  useEffect(() => {
+    invoke<boolean>("get_bluetooth_state").then(setBtEnabled).catch(() => {});
+  }, []);
+
   // The header shows the current output in both views, so load the list whenever the panel opens.
   useEffect(() => {
     if (!mixerExpanded) return;
-    refreshDevices();
-  }, [mixerExpanded, view, refreshDevices]);
+    if (view === "bluetooth") refreshBluetooth();
+    else refreshDevices();
+  }, [mixerExpanded, view, refreshDevices, refreshBluetooth]);
+
+  const handleToggleBluetooth = useCallback(() => {
+    const next = !btEnabled;
+    setBtEnabled(next);
+    invoke("set_bluetooth_state", { enabled: next })
+      .then(() => { if (mixerExpanded && view === "bluetooth") setTimeout(refreshBluetooth, 600); })
+      .catch(() => setBtEnabled(!next));
+  }, [btEnabled, mixerExpanded, view, refreshBluetooth]);
 
   const handleSelectDevice = useCallback(
     (device: OutputDevice) => {
@@ -435,17 +475,17 @@ function VolumeNotch({
               x: -64 * dir,
               opacity: 0,
               y: "-50%",
-              transition: { duration: 0.22, ease: [0.32, 0.72, 0, 1] }
+              transition: { duration: 0.15, ease: [0.32, 0.72, 0, 1] }
             }
           : {
               scaleX: 0,
               scaleY: 0.8,
               opacity: 0,
               y: "-50%",
-              transition: { duration: 0.2, ease: [0.32, 0.72, 0, 1] }
+              transition: { duration: 0.14, ease: [0.32, 0.72, 0, 1] }
             }
       }
-      transition={{ type: "spring", stiffness: 450, damping: 30, mass: 0.7 }}
+      transition={{ type: "spring", stiffness: 580, damping: 42, mass: 0.6 }}
     >
       <div className="volume-notch-flares" />
       <SurfaceShape edge={side} flare={13} radius={18} />
@@ -453,7 +493,7 @@ function VolumeNotch({
         ref={shellRef}
         className="volume-notch"
         animate={{ width: mixerExpanded ? 42 + panelWidth : 42 }}
-        transition={{ type: "spring", bounce: 0, duration: 0.35 }}
+        transition={{ type: "spring", bounce: 0, duration: 0.22 }}
         onAnimationComplete={reportPanelBounds}
       >
         <motion.div
@@ -462,11 +502,26 @@ function VolumeNotch({
             if (localStorage.getItem("nectar-notch-scroll-volume") !== "true") return;
             onVolumeChange(Math.min(1, Math.max(0, Math.round((volume + (e.deltaY < 0 ? 0.02 : -0.02)) * 100) / 100)));
           }}
-          initial={{ opacity: 0, x: -10 * dir }}
+          initial={{ opacity: 0, x: -8 * dir }}
           animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: -5 * dir, transition: { duration: 0.15 } }}
-          transition={{ delay: 0.05, duration: 0.2, ease: "easeOut" }}
+          exit={{ opacity: 0, x: -4 * dir, transition: { duration: 0.1 } }}
+          transition={{ duration: 0.13, ease: "easeOut" }}
         >
+          <button
+            className={`volume-notch-device volume-notch-bt ${btEnabled ? "on" : ""} ${mixerExpanded && view === "bluetooth" ? "active" : ""}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePanel("bluetooth");
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              handleToggleBluetooth();
+            }}
+            title={`${t("cc.bluetooth")}: ${btEnabled ? t("common.on") : t("common.off")}`}
+          >
+            <Bluetooth size={13} strokeWidth={2} />
+          </button>
           <button
             className={`volume-notch-device ${mixerExpanded && view === "devices" ? "active" : ""}`}
             onClick={(e) => {
@@ -520,10 +575,10 @@ function VolumeNotch({
               animate={{ opacity: 1 }}
               exit={{
                 opacity: 0,
-                x: -18 * dir,
+                x: -14 * dir,
                 transition: {
-                  x: { duration: 0.28, ease: [0.32, 0.72, 0, 1] },
-                  opacity: { duration: 0.18, delay: 0.1 }
+                  x: { duration: 0.18, ease: [0.32, 0.72, 0, 1] },
+                  opacity: { duration: 0.12 }
                 }
               }}
             >
@@ -539,12 +594,87 @@ function VolumeNotch({
                   </span>
                   <ChevronRight size={12} />
                 </button>
+              ) : view === "bluetooth" ? (
+                <div className="volume-panel-header" style={{ justifyContent: "space-between", gap: 6, marginTop: 15 }}>
+                  <span className="volume-panel-header-text volume-bt-header-title">{t("cc.bluetooth")}</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    className={`volume-bt-switch${btEnabled ? " on" : ""}`}
+                    onClick={(e) => { e.stopPropagation(); handleToggleBluetooth(); }}
+                    aria-checked={btEnabled}
+                    aria-label={t("cc.bluetooth")}
+                    title={btEnabled ? t("common.on") : t("common.off")}
+                  >
+                    <span className="volume-bt-switch-thumb" />
+                  </button>
+                </div>
               ) : (
                 <div className="volume-panel-header">
                   <span className="volume-panel-header-text">{t("overlay.output")}</span>
                 </div>
               )}
-              {view === "devices" ? (
+              {view === "bluetooth" ? (
+                <>
+                  <div className="volume-bt-divider" />
+                  <div className="volume-bt-list">
+                    {btDevices.length === 0 ? (
+                      <div className="volume-mixer-empty">
+                        {!btLoaded
+                          ? t("common.loading")
+                          : btError
+                            ? t("connections.bluetooth.empty")
+                            : t("connections.bluetooth.empty")}
+                      </div>
+                    ) : (
+                      btDevices.map((device) => (
+                        <div key={device.id} className={`volume-bt-row${device.connected ? " connected" : ""}`}>
+                          <span className="volume-bt-badge" aria-hidden="true">
+                            <Bluetooth size={12} strokeWidth={2.2} />
+                          </span>
+                          <div className="volume-bt-info">
+                            <span className="volume-bt-name" title={device.name}>{device.name}</span>
+                            <span className="volume-bt-meta">{device.connected ? t("connections.connected") : t("connections.paired")}</span>
+                          </div>
+                          {btConfirmRemove === device.id ? (
+                            <button
+                              type="button"
+                              className="volume-bt-remove confirming danger"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setBtConfirmRemove(null);
+                                invoke("bluetooth_unpair", { id: device.id })
+                                  .then(() => setTimeout(refreshBluetooth, 500))
+                                  .catch(() => {});
+                              }}
+                            >
+                              {t("connections.removeConfirm")}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="volume-bt-remove"
+                              title={t("connections.removeDevice")}
+                              onClick={(e) => { e.stopPropagation(); setBtConfirmRemove(device.id); }}
+                            >
+                              <X size={11} />
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="volume-bt-divider" />
+                  <button
+                    type="button"
+                    className="volume-bt-footer"
+                    onClick={(e) => { e.stopPropagation(); invoke("bluetooth_add_device").catch(() => {}); }}
+                  >
+                    <Plus size={12} strokeWidth={2} />
+                    <span>{t("connections.addDevice")}</span>
+                  </button>
+                </>
+              ) : view === "devices" ? (
                 <div className="volume-device-list">
                   {devices.length === 0 ? (
                     <div className="volume-mixer-empty">

@@ -406,8 +406,9 @@ pub async fn init_notch_window(app: &AppHandle, main_win: tauri::WebviewWindow, 
         let scale = monitor.scale_factor();
         let nectar_scale = crate::utils::get_nectar_scale(app);
         let target_height = (420.0 * nectar_scale * scale) as u32;
-        let _ = main_win.set_position(tauri::PhysicalPosition::new(m_pos.x, m_pos.y));
-        let _ = main_win.set_size(tauri::PhysicalSize::new(m_size.width, target_height));
+        let (target_x, target_width) = crate::services::resolve_notch_window_bounds(app, m_pos.x, m_size.width, nectar_scale, scale);
+        let _ = main_win.set_position(tauri::PhysicalPosition::new(target_x, m_pos.y));
+        let _ = main_win.set_size(tauri::PhysicalSize::new(target_width, target_height));
     }
 
     let current = crate::state::get_overlap(crate::state::notch_overlap(), &label);
@@ -3017,14 +3018,16 @@ pub async fn close_window(hwnd: isize) {
     }).await.unwrap_or_default();
 }
 
-fn re_register_appbars(app: &AppHandle, settings: &HashMap<String, serde_json::Value>) {
-    let notch_fixed = settings.get("nectar-notch-mode").map(|v| v.as_str() == Some("fixed")).unwrap_or(true);
-    let dock_fixed = settings.get("nectar-dock-mode").map(|v| v.as_str() == Some("fixed")).unwrap_or(false);
+fn re_register_appbars(app: &AppHandle, _settings: &HashMap<String, serde_json::Value>) {
     for (label, win) in app.webview_windows() {
-        if crate::state::is_notch_label(&label) && notch_fixed {
-            crate::services::register_appbar(win);
-        } else if crate::state::is_dock_label(&label) && dock_fixed {
-            crate::services::register_dock_appbar(win);
+        if crate::state::is_notch_label(&label) {
+            if crate::monitors::resolve_mode_for_label(app, crate::types::WindowKind::Notch, &label) == "fixed" {
+                crate::services::register_appbar(win);
+            }
+        } else if crate::state::is_dock_label(&label) {
+            if crate::monitors::resolve_mode_for_label(app, crate::types::WindowKind::Dock, &label) == "fixed" {
+                crate::services::register_dock_appbar(win);
+            }
         }
     }
 }
@@ -3055,6 +3058,22 @@ pub fn save_setting(app: AppHandle, key: String, value: serde_json::Value) -> Re
         re_register_appbars(&app, &settings);
     }
 
+    if key == "nectar-corners-enabled" || key == "nectar-notch-offset" {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let labels: Vec<String> = app_clone.webview_windows().keys()
+                .filter(|l| crate::state::is_notch_label(l))
+                .cloned()
+                .collect();
+            for label in labels {
+                if let Some(win) = app_clone.get_webview_window(&label) {
+                    let mode = crate::monitors::resolve_mode_for_label(&app_clone, crate::types::WindowKind::Notch, &label);
+                    init_notch_window(&app_clone, win, &mode).await;
+                }
+            }
+        });
+    }
+
     if key == "nectar-dock-reserve-space" {
         for (label, win) in app.webview_windows() {
             if crate::state::is_dock_label(&label) && crate::state::get_flag(crate::state::dock_appbar_registered(), &label) {
@@ -3083,12 +3102,10 @@ pub fn save_setting(app: AppHandle, key: String, value: serde_json::Value) -> Re
             let dock_enabled = crate::utils::get_setting_str(&app_clone, "nectar-dock-enabled")
                 .map(|v| v == "true").unwrap_or(true);
             if dock_enabled {
-                let dock_mode = crate::utils::get_setting_str(&app_clone, "nectar-dock-mode")
-                    .unwrap_or_else(|| "smart".to_string());
+                let dock_mode = crate::monitors::resolve_mode_for_label(&app_clone, crate::types::WindowKind::Dock, "dock");
                 change_dock_mode(app_clone.clone(), dock_mode).await;
             }
-            let notch_mode = crate::utils::get_setting_str(&app_clone, "nectar-notch-mode")
-                .unwrap_or_else(|| "fixed".to_string());
+            let notch_mode = crate::monitors::resolve_mode_for_label(&app_clone, crate::types::WindowKind::Notch, "main");
             change_notch_mode(app_clone.clone(), notch_mode).await;
         });
     }

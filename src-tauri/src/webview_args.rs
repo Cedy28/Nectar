@@ -10,8 +10,8 @@ const BASE_ARGS: &str = concat!(
     "--disable-background-networking --disable-component-update ",
     "--disable-domain-reliability --disable-breakpad ",
     "--disk-cache-size=16777216 --media-cache-size=8388608 ",
-    "--enable-low-end-device-mode ",
-    "--js-flags=--max-semi-space-size=1 ",
+    "--disable-site-isolation-trials ",
+    "--js-flags=--max-semi-space-size=4 ",
     "--renderer-process-limit=1 ",
     "--num-raster-threads=2"
 );
@@ -73,5 +73,14 @@ mod tests {
     #[test]
     fn feature_list_is_a_single_flag() {
         assert_eq!(BASE_ARGS.matches("--disable-features=").count(), 1);
+    }
+
+    #[test]
+    fn memory_flags_balance_ram_and_smoothness() {
+        assert!(BASE_ARGS.contains("--max-semi-space-size=4"));
+        assert!(!BASE_ARGS.contains("--optimize-for-size"));
+        assert!(!BASE_ARGS.contains("--enable-low-end-device-mode"));
+        assert!(BASE_ARGS.contains("--disable-site-isolation-trials"));
+        assert!(BASE_ARGS.contains("--renderer-process-limit=1"));
     }
 }
