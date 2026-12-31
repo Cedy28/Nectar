@@ -653,6 +653,7 @@ const Dock = memo(function Dock() {
   // Measure the dock pill when the popup opens. The card tucks ~14px behind it,
   // so the seam stays fused even if the measurement is slightly off.
   useEffect(() => {
+    invoke('set_dock_window_height', { expanded: popupOpen }).catch(() => {});
     if (popupOpen) {
       const h = dockRef.current?.getBoundingClientRect().height ?? 0;
       if (h > 0) setPopupBottom(h / (scale || 1) - 14);
@@ -1167,31 +1168,37 @@ const Dock = memo(function Dock() {
   }, [contextMenu, contextMenuHeight, contextMenuWidth]);
 
   useEffect(() => {
-    let open = false;
-    let rect = null;
+    const syncMenuRect = () => {
+      let open = false;
+      let rect = null;
 
-    if (contextMenu && menuRef.current) {
-      const r = menuRef.current.getBoundingClientRect();
-      rect = { 
-        x: Math.round(r.x), 
-        y: Math.round(r.y), 
-        width: Math.round(r.width + (activeSubmenu ? 160 : 0)), 
-        height: Math.round(r.height) 
-      };
-      open = true;
-    } else if (popupOpen && popupRef.current) {
-      const r = popupRef.current.getBoundingClientRect();
-      rect = { 
-        x: Math.round(r.x), 
-        y: Math.round(r.y), 
-        width: Math.round(r.width), 
-        height: Math.round(r.height) 
-      };
-      open = true;
-    }
+      if (contextMenu && menuRef.current) {
+        const r = menuRef.current.getBoundingClientRect();
+        rect = {
+          x: Math.round(r.x),
+          y: Math.round(r.y),
+          width: Math.round(r.width + (activeSubmenu ? 160 : 0)),
+          height: Math.round(r.height),
+        };
+        open = true;
+      } else if (popupOpen && popupRef.current) {
+        const r = popupRef.current.getBoundingClientRect();
+        rect = {
+          x: Math.round(r.x),
+          y: Math.round(r.y),
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+        };
+        open = true;
+      }
 
-    invoke('set_menu_open', { open, rect }).catch(() => {});
+      invoke('set_menu_open', { open, rect }).catch(() => {});
+    };
 
+    syncMenuRect();
+    if (!contextMenu && !popupOpen) return;
+    window.addEventListener('resize', syncMenuRect);
+    return () => window.removeEventListener('resize', syncMenuRect);
   }, [contextMenu, contextMenuHeight, contextMenuWidth, popupOpen, pinnedApps, activeApps, activeSubmenu, scale]);
 
   const dockItems = useMemo(() => {

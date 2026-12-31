@@ -3,7 +3,7 @@ import { motion, AnimatePresence, useAnimation } from 'framer-motion';
 import { invoke } from '@tauri-apps/api/core';
 import { Visualizer } from './App';
 import { useT } from './i18n';
-import { PlayIcon, PauseIcon, SkipBackIcon, SkipForwardIcon, MusicNoteIcon, SpeakerIcon, AudioOutputIcon, VolumeLowIcon, VolumeHighIcon } from './icons';
+import { PlayIcon, PauseIcon, SkipBackIcon, SkipForwardIcon, MusicNoteIcon, SpeakerIcon, AudioOutputIcon, VolumeLowIcon, VolumeHighIcon, EqualizerIcon } from './icons';
 import { ChevronRight } from 'lucide-react';
 import { MediaSourceButton, type MediaSession } from "./components/MediaSourceButton";
 import { setVisibleInterval } from "./hooks/visibleInterval";
@@ -229,6 +229,18 @@ export function CompactMediaPlayer({
           <span className="cmp-artist">{mediaInfo.artist}</span>
         </div>
         <MediaSourceButton sessions={sessions} />
+        <button
+          type="button"
+          className="music-calendar-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            invoke('toggle_equalizer_window').catch(() => {});
+          }}
+          title="AuraEQ"
+          aria-label="AuraEQ"
+        >
+          <EqualizerIcon size={17} />
+        </button>
         <button className="music-calendar-btn" onClick={onNextPanel} title={t("music.nextPanel")} aria-label={t("music.nextPanel")}>
           <ChevronRight size={16} strokeWidth={1.75} />
         </button>

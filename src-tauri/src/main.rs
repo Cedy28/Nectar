@@ -34,12 +34,12 @@ mod i18n;
 #[cfg(windows)] mod connections;
 #[cfg(windows)] mod audio_devices;
 #[cfg(windows)] mod shelf;
-#[cfg(windows)] mod agent_api;
 #[cfg(windows)] mod memory_saver;
 #[cfg(windows)] mod webview_args;
 #[cfg(windows)] mod on_demand_windows;
 #[cfg(windows)] mod wallpaper;
 #[cfg(windows)] mod live_preview;
+#[cfg(windows)] mod auraeq;
 
 // Linux backend
 #[cfg(target_os = "linux")] #[path = "linux/state.rs"] mod state;

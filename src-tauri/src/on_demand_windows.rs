@@ -8,10 +8,12 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 
 pub const SETTINGS: &str = "settings";
 pub const CALENDAR: &str = "calendar";
+pub const EQUALIZER: &str = "equalizer";
 pub const OVERLAY: &str = "overlay";
 
 static SETTINGS_BUILDING: AtomicBool = AtomicBool::new(false);
 static CALENDAR_BUILDING: AtomicBool = AtomicBool::new(false);
+static EQUALIZER_BUILDING: AtomicBool = AtomicBool::new(false);
 static OVERLAY_BUILDING: AtomicBool = AtomicBool::new(false);
 static OVERLAY_READY: AtomicBool = AtomicBool::new(false);
 static OVERLAY_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
@@ -129,6 +131,7 @@ fn build_overlay(app: &AppHandle) -> Option<WebviewWindow> {
     .ok()?;
 
     let _ = window.set_ignore_cursor_events(true);
+    crate::services::apply_low_memory_target(&window);
     crate::services::sync_overlays(app);
     Some(window)
 }
@@ -276,10 +279,21 @@ const CALENDAR_SPEC: Spec = Spec {
     min_height: 480.0,
 };
 
+const EQUALIZER_SPEC: Spec = Spec {
+    label: EQUALIZER,
+    url: "equalizer.html",
+    title: "AuraEQ",
+    width: 780.0,
+    height: 560.0,
+    min_width: 680.0,
+    min_height: 480.0,
+};
+
 fn spec_for(label: &str) -> Option<&'static Spec> {
     match label {
         SETTINGS => Some(&SETTINGS_SPEC),
         CALENDAR => Some(&CALENDAR_SPEC),
+        EQUALIZER => Some(&EQUALIZER_SPEC),
         _ => None,
     }
 }
@@ -288,6 +302,7 @@ fn building_flag(label: &str) -> Option<&'static AtomicBool> {
     match label {
         SETTINGS => Some(&SETTINGS_BUILDING),
         CALENDAR => Some(&CALENDAR_BUILDING),
+        EQUALIZER => Some(&EQUALIZER_BUILDING),
         _ => None,
     }
 }
@@ -320,11 +335,16 @@ fn build(app: &AppHandle, spec: &Spec) -> Option<WebviewWindow> {
     if let Ok(hwnd) = window.hwnd() {
         crate::active_look::keep_active_look(hwnd);
     }
+    crate::services::apply_low_memory_target(&window);
 
     let label = spec.label;
+    let app_for_close = app.clone();
     window.on_window_event(move |event| match event {
         tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
             take_waiting(label);
+            if label == EQUALIZER {
+                crate::auraeq::on_ui_closed(&app_for_close);
+            }
             crate::memory_saver::trim_soon();
         }
         _ => {}
@@ -364,6 +384,22 @@ pub fn open(app: &AppHandle, label: &str) {
     });
 }
 
+pub fn toggle(app: &AppHandle, label: &str) {
+    if crate::state::SHUTTING_DOWN.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(win) = app.get_webview_window(label) {
+        if label == EQUALIZER {
+            crate::auraeq::on_ui_closed(app);
+        }
+        take_waiting(label);
+        let _ = win.destroy();
+        crate::memory_saver::trim_soon();
+        return;
+    }
+    open(app, label);
+}
+
 fn present(win: &WebviewWindow) {
     let _ = win.show();
     let _ = win.unminimize();
@@ -397,6 +433,7 @@ mod tests {
     fn spec_for_matches_only_on_demand_labels() {
         assert_eq!(spec_for(SETTINGS).map(|s| s.url), Some("settings.html"));
         assert_eq!(spec_for(CALENDAR).map(|s| s.url), Some("calendar.html"));
+        assert_eq!(spec_for(EQUALIZER).map(|s| s.url), Some("equalizer.html"));
         assert!(spec_for("main").is_none());
     }
 

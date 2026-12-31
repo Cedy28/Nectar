@@ -10,3 +10,4 @@ export { SpeakerIcon } from './SpeakerIcon';
 export { HeadphonesIcon } from './HeadphonesIcon';
 export { AudioOutputIcon } from './AudioOutputIcon';
 export { MixerIcon } from './MixerIcon';
+export { EqualizerIcon } from './EqualizerIcon';

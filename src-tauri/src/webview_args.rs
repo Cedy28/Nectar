@@ -10,6 +10,8 @@ const BASE_ARGS: &str = concat!(
     "--disable-background-networking --disable-component-update ",
     "--disable-domain-reliability --disable-breakpad ",
     "--disk-cache-size=16777216 --media-cache-size=8388608 ",
+    "--disable-gpu-shader-disk-cache ",
+    "--force-gpu-mem-available-mb=96 ",
     "--disable-site-isolation-trials ",
     "--js-flags=--max-semi-space-size=4 ",
     "--renderer-process-limit=1 ",
@@ -82,5 +84,7 @@ mod tests {
         assert!(!BASE_ARGS.contains("--enable-low-end-device-mode"));
         assert!(BASE_ARGS.contains("--disable-site-isolation-trials"));
         assert!(BASE_ARGS.contains("--renderer-process-limit=1"));
+        assert!(BASE_ARGS.contains("--disable-gpu-shader-disk-cache"));
+        assert!(BASE_ARGS.contains("--force-gpu-mem-available-mb=96"));
     }
 }

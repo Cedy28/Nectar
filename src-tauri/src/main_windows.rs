@@ -20,11 +20,6 @@ unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> BOOL {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    if let Some(code) = agent_api::run_cli(&args) {
-        std::process::exit(code);
-    }
-
     if native_uninstall::requested() {
         native_uninstall::run();
         return;
@@ -72,7 +67,6 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_drag::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![]),
@@ -91,6 +85,18 @@ fn main() {
             on_demand_windows::on_demand_window_ready,
             on_demand_windows::overlay_window_ready,
             open_calendar_window,
+            open_equalizer_window,
+            toggle_equalizer_window,
+            crate::auraeq::commands::auraeq_get_snapshot,
+            crate::auraeq::commands::auraeq_set_eq_mode,
+            crate::auraeq::commands::auraeq_set_headphone_profile,
+            crate::auraeq::commands::auraeq_import_autoeq_file,
+            crate::auraeq::commands::auraeq_set_user_offsets,
+            crate::auraeq::commands::auraeq_reset_user_offsets,
+            crate::auraeq::commands::auraeq_reanalyze_current_track,
+            crate::auraeq::commands::auraeq_set_ui_visible,
+            crate::auraeq::commands::auraeq_stream_spectrum,
+            crate::auraeq::commands::auraeq_stop_spectrum_stream,
             open_tray_window,
             open_tray_at_cursor,
             open_tray_from_button,
@@ -100,6 +106,7 @@ fn main() {
             open_notification_center,
             set_ignore_cursor_events,
             set_window_height,
+            set_dock_window_height,
             resize_settings_window,
             hide_overlay,
             set_splash_fullscreen,
@@ -123,12 +130,7 @@ fn main() {
             update_dock_rect,
             update_notch_rect,
             focus_agent_window,
-            agent_answer,
-            pick_agent_sound,
             pick_program,
-            reset_agent_sound,
-            agent_sound_data,
-            agent_sound_custom,
             set_dock_hovered,
             set_notch_hovered,
             get_media_info,
@@ -261,8 +263,6 @@ fn main() {
                 NATIVE_TASKBAR_HIDDEN.store(false, Ordering::Relaxed);
             }
 
-            agent_api::start(app.handle().clone());
-
             #[cfg(not(debug_assertions))]
             std::thread::spawn(crate::uninstall_registry::heal_uninstall_registration);
 
@@ -336,6 +336,7 @@ fn main() {
             setup_taskbar_hook();
             start_window_style_guard(app.handle().clone());
             setup_audio_visualization(app.handle().clone());
+            crate::auraeq::init(app.handle());
             setup_settings_watcher(app.handle().clone());
             memory_saver::start_reclaim_worker(app.handle().clone());
             {
@@ -365,10 +366,6 @@ fn main() {
             {
                 use tauri::menu::{Menu, MenuItem};
                 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-                std::thread::spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_secs(5));
-                    crate::tray_icons::warm_up();
-                });
                 let handle = app.handle();
                 let make = |id: &str, key: &'static str| -> tauri::Result<MenuItem<tauri::Wry>> {
                     let item = MenuItem::with_id(app, id, crate::i18n::tr(handle, key), true, None::<&str>)?;
@@ -378,8 +375,9 @@ fn main() {
                 let quit_item = make("quit", "general.quit")?;
                 let restart_item = make("restart", "general.restart")?;
                 let settings_item = make("settings", "dockmenu.openSettings")?;
+                let equalizer_item = MenuItem::with_id(app, "equalizer", "Equalizer", true, None::<&str>)?;
                 let calendar_item = make("calendar", "dockmenu.openCalendar")?;
-                let menu = Menu::with_items(app, &[&calendar_item, &settings_item, &restart_item, &quit_item])?;
+                let menu = Menu::with_items(app, &[&calendar_item, &equalizer_item, &settings_item, &restart_item, &quit_item])?;
                 let ah = app.handle().clone();
                 TrayIconBuilder::new()
                     .icon(app.default_window_icon().unwrap().clone())
@@ -391,6 +389,7 @@ fn main() {
                         }
                         "restart" => {
                             crate::state::SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+                            crate::auraeq::shutdown(&ah);
                             for (label, w) in ah.webview_windows() {
                                 if crate::state::is_notch_label(&label) || crate::state::is_dock_label(&label) {
                                     if let Ok(hwnd) = w.hwnd() { unregister_appbar_native(hwnd); }
@@ -398,6 +397,7 @@ fn main() {
                             }
                             if let Some(w) = ah.get_webview_window("settings") { let _ = w.destroy(); }
                             if let Some(w) = ah.get_webview_window("calendar") { let _ = w.destroy(); }
+                            if let Some(w) = ah.get_webview_window("equalizer") { let _ = w.destroy(); }
                             std::env::set_var("NECTAR_RESTARTING", "1");
                             close_single_instance_handles();
 
@@ -405,6 +405,9 @@ fn main() {
                         }
                         "settings" => {
                             crate::commands::open_settings_window(ah.clone());
+                        }
+                        "equalizer" => {
+                            crate::commands::open_equalizer_window(ah.clone());
                         }
                         "calendar" => {
                             crate::commands::open_calendar_window(ah.clone());

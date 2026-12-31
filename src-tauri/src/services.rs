@@ -518,7 +518,7 @@ unsafe extern "system" fn focus_event_proc(
     });
 }
 
-const THUMBNAIL_CACHE_MAX: usize = 10;
+const THUMBNAIL_CACHE_MAX: usize = 6;
 
 pub(crate) fn prune_thumbnail_cache(cache: &mut std::collections::HashMap<isize, (String, i64)>) {
     if cache.len() <= THUMBNAIL_CACHE_MAX {
@@ -3441,6 +3441,22 @@ pub fn sync_overlays(app: &AppHandle) {
 }
 
 const COMPACT_NOTCH_WINDOW_WIDTH: f64 = 900.0;
+pub(crate) const COMPACT_DOCK_WINDOW_HEIGHT: f64 = 360.0;
+pub(crate) const EXPANDED_DOCK_WINDOW_HEIGHT: f64 = 600.0;
+
+pub(crate) fn dock_window_bounds(
+    m_pos_y: i32,
+    m_size_h: u32,
+    max_h: u32,
+    logical_h: f64,
+    nectar_scale: f64,
+    scale: f64,
+) -> (i32, u32) {
+    let cap = m_size_h.min(max_h);
+    let height = ((logical_h * nectar_scale * scale).round() as u32).min(cap);
+    let top = m_pos_y + (m_size_h - height) as i32;
+    (top, height)
+}
 
 pub(crate) fn notch_window_bounds(
     corners_enabled: bool,
@@ -4259,6 +4275,24 @@ pub fn start_window_style_guard(app: AppHandle) {
 static WEBVIEWS_WATCHED_AT: OnceLock<Instant> = OnceLock::new();
 static RECOVERING_FROM_WEBVIEW_FAILURE: AtomicBool = AtomicBool::new(false);
 
+unsafe fn apply_low_memory_target_core(core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    };
+    use windows::core::Interface;
+    if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+        let _ = core19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+    }
+}
+
+pub fn apply_low_memory_target(window: &tauri::WebviewWindow) {
+    let _ = window.with_webview(|webview| unsafe {
+        if let Ok(core) = webview.controller().CoreWebView2() {
+            apply_low_memory_target_core(&core);
+        }
+    });
+}
+
 /// If a webview's browser or renderer process dies, the windows stay up with dead content and keep
 /// swallowing clicks. Relaunch when that happens.
 pub fn watch_webview_processes(app: &AppHandle) {
@@ -4276,6 +4310,7 @@ pub fn watch_webview_processes(app: &AppHandle) {
             let Ok(core) = webview.controller().CoreWebView2() else {
                 return;
             };
+            apply_low_memory_target_core(&core);
             let mut token = 0i64;
             let _ = core.add_ProcessFailed(
                 &ProcessFailedEventHandler::create(Box::new(move |_, args| {
@@ -4451,5 +4486,18 @@ mod tests {
         assert_eq!(super::overlay_window_bounds(0, 0, 1920, 1080, 1.0, 1.0), (0, 390, 1920, 300));
         assert_eq!(super::overlay_window_bounds(0, 0, 1920, 1200, 1.0, 1.25), (0, 412, 1920, 375));
         assert_eq!(super::overlay_window_bounds(1920, 100, 1920, 240, 1.0, 1.0), (1920, 100, 1920, 240));
+    }
+
+    #[test]
+    fn dock_window_bounds_anchors_to_bottom_and_caps_height() {
+        assert_eq!(super::dock_window_bounds(0, 1080, 1080, 360.0, 1.0, 1.0), (720, 360));
+        assert_eq!(super::dock_window_bounds(0, 1080, 1080, 600.0, 1.0, 1.0), (480, 600));
+        assert_eq!(super::dock_window_bounds(100, 1200, 1200, 360.0, 1.0, 1.25), (850, 450));
+        assert_eq!(super::dock_window_bounds(0, 500, 500, 600.0, 1.0, 1.0), (0, 500));
+    }
+
+    #[test]
+    fn thumbnail_cache_limit_is_tight() {
+        assert_eq!(super::THUMBNAIL_CACHE_MAX, 6);
     }
 }

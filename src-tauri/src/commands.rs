@@ -96,6 +96,67 @@ pub fn set_window_height(window: Window, height: f64) {
 }
 
 #[tauri::command]
+pub fn set_dock_window_height(app: AppHandle, window: Window, expanded: bool) {
+    let label = window.label();
+    if !crate::state::is_dock_label(label) {
+        return;
+    }
+    let Some(monitor) = crate::monitors::monitor_for_window_label(&app, crate::types::WindowKind::Dock, label) else {
+        return;
+    };
+    let m_pos = monitor.position();
+    let m_size = monitor.size();
+    let scale = monitor.scale_factor();
+    let nectar_scale = crate::utils::get_nectar_scale(&app);
+    let logical_h = if expanded {
+        crate::services::EXPANDED_DOCK_WINDOW_HEIGHT
+    } else {
+        crate::services::COMPACT_DOCK_WINDOW_HEIGHT
+    };
+    let (final_y, final_h) = crate::services::dock_window_bounds(
+        m_pos.y,
+        m_size.height,
+        m_size.height,
+        logical_h,
+        nectar_scale,
+        scale,
+    );
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            use windows::Win32::Foundation::RECT;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+            };
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_ok() {
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                if rect.top != final_y || h != final_h as i32 {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        rect.left,
+                        final_y,
+                        w,
+                        final_h as i32,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    if let Ok(mut m) = crate::state::dock_window_rects().lock() {
+                        m.insert(
+                            label.to_string(),
+                            (
+                                tauri::PhysicalPosition::new(rect.left, final_y),
+                                tauri::PhysicalSize::new(w.max(0) as u32, final_h),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
 pub fn resize_settings_window(app: AppHandle, width: f64, height: f64) {
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.set_size(tauri::LogicalSize::new(width, height));
@@ -2164,6 +2225,16 @@ pub fn open_calendar_window(app: AppHandle) {
 }
 
 #[tauri::command]
+pub fn open_equalizer_window(app: AppHandle) {
+    crate::on_demand_windows::open(&app, crate::on_demand_windows::EQUALIZER);
+}
+
+#[tauri::command]
+pub fn toggle_equalizer_window(app: AppHandle) {
+    crate::on_demand_windows::toggle(&app, crate::on_demand_windows::EQUALIZER);
+}
+
+#[tauri::command]
 pub fn open_tray_at_cursor() {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
@@ -2743,6 +2814,7 @@ pub fn clear_volume_mixer_rect() {
 
 pub fn restore_taskbar_and_exit(handle: &AppHandle) {
     SHUTTING_DOWN.store(true, Ordering::Relaxed);
+    crate::auraeq::shutdown(handle);
     crate::on_demand_windows::cancel_overlay_idle_destroy();
     NATIVE_TASKBAR_HIDDEN.store(false, Ordering::SeqCst);
     for (_, w) in handle.webview_windows() {
@@ -3080,11 +3152,6 @@ pub fn save_setting(app: AppHandle, key: String, value: serde_json::Value) -> Re
                 register_dock_appbar(win);
             }
         }
-    }
-
-    if key == "nectar-agent-api" {
-        let on = matches!(settings[&key].as_str(), Some("true")) || settings[&key].as_bool() == Some(true);
-        std::thread::spawn(move || crate::agent_api::set_hooks(on));
     }
 
     if key == "nectar-notch-hotkey" || key == "nectar-notch-cycle-hotkey" {
@@ -4377,22 +4444,6 @@ pub async fn focus_agent_window(window: u64) {
 }
 
 #[tauri::command]
-pub fn agent_answer(id: u64, allow: bool, choices: Option<Vec<usize>>) {
-    crate::agent_api::answer(id, allow, choices.unwrap_or_default());
-}
-
-const AGENT_SOUND_STATES: [&str; 3] = ["needs_input", "done", "error"];
-
-fn agent_sound_files(state: &str) -> Vec<std::path::PathBuf> {
-    let Some(dir) = crate::agent_api::data_dir().map(|d| d.join("sounds")) else { return Vec::new() };
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.file_stem().and_then(|s| s.to_str()) == Some(state))
-        .collect()
-}
-
-#[tauri::command]
 pub async fn pick_program(app: AppHandle) -> Result<Option<(String, String)>, String> {
     let mut dialog = app.dialog().file().set_title("Choose a program").add_filter("Programs", &["exe", "lnk", "bat", "cmd", "url"]);
     if let Some(dock) = app.get_webview_window("dock") {
@@ -4409,67 +4460,6 @@ pub async fn pick_program(app: AppHandle) -> Result<Option<(String, String)>, St
         _ => stem.to_string(),
     };
     Ok(Some((name, path.to_string_lossy().into_owned())))
-}
-
-#[tauri::command]
-pub async fn pick_agent_sound(app: AppHandle, state: String) -> Result<bool, String> {
-    const MAX_SOUND_BYTES: u64 = 3 * 1024 * 1024;
-    if !AGENT_SOUND_STATES.contains(&state.as_str()) {
-        return Err("Unknown state".into());
-    }
-    let Some(path) = app
-        .dialog()
-        .file()
-        .set_title("Choose a sound")
-        .add_filter("Audio", &["mp3", "wav", "ogg", "m4a"])
-        .blocking_pick_file()
-    else {
-        return Ok(false);
-    };
-    let path = path.into_path().map_err(|e| e.to_string())?;
-    if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > MAX_SOUND_BYTES {
-        return Err("Sound is too large (maximum 3MB)".into());
-    }
-    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    if !["mp3", "wav", "ogg", "m4a"].contains(&ext.as_str()) {
-        return Err("Unsupported file type".into());
-    }
-    let dir = crate::agent_api::data_dir().ok_or("No data folder")?.join("sounds");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    for old in agent_sound_files(&state) {
-        let _ = std::fs::remove_file(old);
-    }
-    std::fs::copy(&path, dir.join(format!("{state}.{ext}"))).map_err(|e| e.to_string())?;
-    let _ = app.emit("agent-sound-changed", ());
-    Ok(true)
-}
-
-#[tauri::command]
-pub async fn reset_agent_sound(app: AppHandle, state: String) {
-    for old in agent_sound_files(&state) {
-        let _ = std::fs::remove_file(old);
-    }
-    let _ = app.emit("agent-sound-changed", ());
-}
-
-#[tauri::command]
-pub async fn agent_sound_data(state: String) -> Option<String> {
-    use base64::Engine;
-    let path = agent_sound_files(&state).into_iter().next()?;
-    let mime = match path.extension()?.to_str()? {
-        "mp3" => "audio/mpeg",
-        "wav" => "audio/wav",
-        "ogg" => "audio/ogg",
-        "m4a" => "audio/mp4",
-        _ => return None,
-    };
-    let bytes = std::fs::read(path).ok()?;
-    Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
-}
-
-#[tauri::command]
-pub async fn agent_sound_custom() -> Vec<String> {
-    AGENT_SOUND_STATES.iter().filter(|s| !agent_sound_files(s).is_empty()).map(|s| s.to_string()).collect()
 }
 
 #[tauri::command]

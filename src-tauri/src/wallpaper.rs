@@ -7,7 +7,7 @@ use tauri::Window;
 
 // The copy is blurred and only ever seen behind the notch and dock, so it can be small.
 const BACKDROP_SIZE: u32 = 640;
-const CACHE_LIMIT: usize = 4;
+const CACHE_LIMIT: usize = 1;
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -392,4 +392,14 @@ fn window_behind(hwnd: isize, area: windows::Win32::Foundation::RECT) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CACHE_LIMIT;
+
+    #[test]
+    fn wallpaper_cache_keeps_single_entry() {
+        assert_eq!(CACHE_LIMIT, 1);
+    }
 }

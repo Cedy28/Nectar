@@ -1,5 +1,5 @@
 import { motion, AnimatePresence, useAnimation } from "framer-motion";
-import { useEffect, useState, useCallback, useRef, useMemo, memo } from "react";
+import { useEffect, useState, useCallback, useRef, useMemo, memo, lazy, Suspense } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -7,17 +7,17 @@ import type { UpdateCheckResult } from "./updater";
 import "./App.css";
 import "./surfaces.css";
 import { initTheme } from "./theme";
-import { PlayIcon, PauseIcon, SkipBackIcon, SkipForwardIcon, VolumeLowIcon, VolumeHighIcon, VolumeLevelIcon, MusicNoteIcon } from "./icons";
+import { PlayIcon, PauseIcon, SkipBackIcon, SkipForwardIcon, VolumeLowIcon, VolumeHighIcon, VolumeLevelIcon, MusicNoteIcon, EqualizerIcon } from "./icons";
 import { CompactMediaPlayer } from "./CompactMediaPlayer";
 import { artTheme, FALLBACK_THEME, type ArtTheme } from "./music/palette";
 import { useWeather } from "./hooks/useWeather";
 import { useSettingsSync } from "./hooks/useSettingsSync";
 import { useTrailingThrottle } from "./hooks/useTrailingThrottle";
 import { useCaldav } from "./hooks/useCaldav";
-import { NotchCalendar } from "./components/NotchCalendar";
+const NotchCalendar = lazy(() => import("./components/NotchCalendar").then((m) => ({ default: m.NotchCalendar })));
 import { NotchClock, StopwatchReadout } from "./components/NotchClock";
 import { MediaSourceButton, type MediaSession } from "./components/MediaSourceButton";
-import { ConnectionsView } from "./components/ConnectionsView";
+const ConnectionsView = lazy(() => import("./components/ConnectionsView").then((m) => ({ default: m.ConnectionsView })));
 import { NotchTour, TOUR_STEPS } from "./components/NotchTour";
 import { useStopwatch } from "./hooks/useStopwatch";
 import { t as translate, useT } from "./i18n";
@@ -25,8 +25,6 @@ import { NotchShelf, useShelf } from "./components/NotchShelf";
 import { parseCcLayout, parsePanelOrder, resolveCcLayout, type CcKind } from "./panelOrder";
 import { NotchProgressBorder } from "./components/NotchProgressBorder";
 import { SurfaceShape } from "./components/SurfaceShape";
-import { playAgentSound } from "./agentSounds";
-import { AgentLeft, AgentDot, AgentPanel, type AgentActivity } from "./components/AgentStatus";
 import type { WidgetConfig } from "./components/StatusWidgetConfig";
 import {
   DEFAULT_DUAL_CLOCK_ZONE,
@@ -556,9 +554,6 @@ const ANTIGRAVITY_KEY = "antigravity";
   const [dndActive, setDndActive] = useState(false);
   const [dockEnabled, setDockEnabled] = useState(() => localStorage.getItem("nectar-dock-enabled") !== "false");
   const [isNotchHovered, setIsNotchHovered] = useState(false);
-  const [agentActivity, setAgentActivity] = useState<AgentActivity | null>(null);
-  const [agentPicks, setAgentPicks] = useState<{ id: number; choices: number[] }>({ id: 0, choices: [] });
-  const lastAgentKey = useRef("");
   const windowLabelRef = useRef("");
   windowLabelRef.current = windowLabel;
 
@@ -573,12 +568,12 @@ const ANTIGRAVITY_KEY = "antigravity";
   const dockModeInitial = useRef(true);
   const notchModeInitial = useRef(true);
 
-  const [nectarMode, setNectarMode] = useState<'music' | 'calendar' | 'command-center' | 'status' | 'shelf' | 'agent'>('status');
+  const [nectarMode, setNectarMode] = useState<'music' | 'calendar' | 'command-center' | 'status' | 'shelf'>('status');
   const [tourActive, setTourActive] = useState(false);
 
   const isAnyInteraction = isHovered || isNotchHovered || isEdgeHovered;
   const isHidden = hotkeyHidden || ((notchMode === 'smart' || notchMode === 'peek') && isFullscreen) ||
-    (!startupAnimating && !tourActive && !(agentActivity && isNotchWindow) && (
+    (!startupAnimating && !tourActive && (
       (notchMode === 'smart' && isOverlapped && interactionState === 'none') ||
       (notchMode === 'peek' && interactionState === 'none' && !eventPeek)
     ));
@@ -1253,7 +1248,6 @@ const ANTIGRAVITY_KEY = "antigravity";
 
     const availableModes = availableNotchModes();
 
-    if (nectarMode === 'agent') { if (availableModes[0]) setNectarMode(availableModes[0]); return; }
     const currentIndex = availableModes.indexOf(nectarMode);
     if (currentIndex === -1) return;
 
@@ -1619,25 +1613,6 @@ const ANTIGRAVITY_KEY = "antigravity";
     return () => { unlisten.then(fn => fn()); };
   }, []);
 
-  useEffect(() => {
-    let clear: ReturnType<typeof setTimeout> | undefined;
-    const unlisten = listen<AgentActivity | null>("agent-activity", (event) => {
-      clearTimeout(clear);
-      const next = event.payload;
-      const key = next ? `${next.state}:${next.ask?.id ?? ""}` : "";
-      if (windowLabelRef.current === 'main' && next && key !== lastAgentKey.current && (next.state === 'needs_input' || next.state === 'done' || next.state === 'error')) {
-        playAgentSound(next.state);
-      }
-      lastAgentKey.current = key;
-      setAgentActivity((prev) => (next && prev?.ask && !next.ask && next.cancelled !== prev.ask.id && (next.state === 'working' || next.state === 'tool') ? prev : next));
-      if (next && next.state === "done") clear = setTimeout(() => setAgentActivity(null), 8000);
-    });
-    return () => {
-      clearTimeout(clear);
-      unlisten.then((fn) => fn());
-    };
-  }, []);
-
   // Native Windows Media Controls - Listen for updates from background worker
   useEffect(() => {
     const applyMedia = (info: MediaInfo | null | undefined) => {
@@ -1883,7 +1858,6 @@ const ANTIGRAVITY_KEY = "antigravity";
       resetTimer();
       return;
     }
-    if (nectarMode === 'agent') { const first = availableNotchModes()[0]; if (first) setNectarMode(first); return; }
     const modes = availableNotchModes();
     const index = modes.indexOf(nectarMode);
     if (index === -1 || modes.length < 2) return;
@@ -2025,17 +1999,12 @@ const ANTIGRAVITY_KEY = "antigravity";
     }
   }, [nectarMode, panelControlCenter, panelShelf]);
 
-  useEffect(() => {
-    if (nectarMode === 'agent' && (!agentActivity || agentActivity.state === 'working' || agentActivity.state === 'tool' || agentActivity.state === 'done')) setNectarMode('status');
-  }, [nectarMode, agentActivity]);
-
   const expandNotch = () => {
     clearTimeout(shelfCollapseTimer.current);
     setIsHovered(true);
     if (nectarMode !== 'shelf') {
       const remembered = settingsRememberMode ? rememberedModeRef.current : null;
-      if (agentNeedsYou) setNectarMode('agent');
-      else if (remembered && availableNotchModes().includes(remembered)) setNectarMode(remembered);
+      if (remembered && availableNotchModes().includes(remembered)) setNectarMode(remembered);
       else setNectarMode(mediaInfo.has_media && isPlaying ? 'music' : 'status');
     }
   };
@@ -2129,15 +2098,11 @@ const ANTIGRAVITY_KEY = "antigravity";
   );
 
   // Calculate width dynamically based on enabled features
-  const agentNeedsYou = !!agentActivity && isNotchWindow && (agentActivity.state === 'needs_input' || agentActivity.state === 'error');
-  const agentWings = !!agentActivity && isNotchWindow && !isHovered && (nectarMode === 'status' || isMusicMode);
-
   const getDynamicWidth = () => {
     const quitExtra = isHovered && !isHidden && !isMusicMode ? 52 : 0;
     const widgetsRowWidth = isHovered && statusWidgets.left.length + statusWidgets.right.length > 0
       ? Math.min(200 + Math.max(statusWidgets.left.length, statusWidgets.right.length) * 2 * 65, 530) + dualClockExtra + quitExtra
       : 0;
-    if (nectarMode === 'agent') return 340;
     if (nectarMode === 'shelf') return Math.max(300, Math.min(120 + shelf.items.length * 70, 460), widgetsRowWidth);
     if (isCalendarMode) return Math.max(settingsCalendarEnabled && showClockColumn ? 480 : settingsCalendarEnabled ? 310 : 270, 140 + dualClockExtra, widgetsRowWidth);
     if (nectarMode === 'command-center' && isHovered) {
@@ -2151,7 +2116,7 @@ const ANTIGRAVITY_KEY = "antigravity";
     if (isMusicMode && isHovered) return mediaLayout === 'compact' ? 300 : 340;
     if ((showPowerPulse || showLowBatteryPulse || showUpdatePulse) && !isHovered) return 200;
 
-    let w = 140 + dualClockExtra + (agentWings ? (isMusicMode ? 24 : 56) : 0);
+    let w = 140 + dualClockExtra;
     if (isMusicMode) {
       if (settingsVisualizerEnabled && isPlaying) w += 30;
       if (settingsAlbumArtEnabled) w += 30;
@@ -2167,16 +2132,6 @@ const ANTIGRAVITY_KEY = "antigravity";
   const getDynamicHeight = () => {
     if (!isExpanded || isHidden) {
       return isImpacted ? 28.9 : 44.2;
-    }
-    if (nectarMode === 'agent') {
-      const ask = agentActivity?.ask;
-      const qs = ask?.questions;
-      const text = qs ? qs.reduce((a, q) => (q.question.length > a.length ? q.question : a), '') : ask?.detail ?? agentActivity?.detail ?? '';
-      const lines = Math.min(8, Math.ceil(text.length / 44));
-      const chipRows = qs ? Math.max(...qs.map(q => Math.ceil(q.options.reduce((n, o) => n + o.length * 6.5 + 36, 0) / 300))) : 0;
-      if (qs) return Math.min(380, 100 + lines * 16 + chipRows * 30);
-      const base = ask ? 184 : text ? 160 : 130;
-      return Math.min(300, base + Math.max(0, lines - 2) * 16);
     }
     if (nectarMode === 'shelf') return shelf.items.length === 0 ? 96 : 176;
     if (nectarMode === 'calendar') return settingsCalendarEnabled ? (caldav.connected ? 350 : 310) : 262;
@@ -2421,6 +2376,18 @@ const ANTIGRAVITY_KEY = "antigravity";
                           </div>
                           <div className="header-visualizer-wrap">
                             <MediaSourceButton sessions={mediaSessions} />
+                            <button
+                              type="button"
+                              className="music-calendar-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                invoke("toggle_equalizer_window").catch(() => {});
+                              }}
+                              {...tip("AuraEQ")}
+                              aria-label="AuraEQ"
+                            >
+                              <EqualizerIcon size={17} />
+                            </button>
                             <button className="music-calendar-btn" onClick={cycleNotchMode} {...tip(t("music.nextPanel"))} aria-label={t("music.nextPanel")}>
                               <ChevronRight size={16} strokeWidth={1.75} />
                             </button>
@@ -2574,9 +2541,7 @@ const ANTIGRAVITY_KEY = "antigravity";
                           >
                             {/* Left: update activity (takes priority), visualizer (music), or weather (command-center, calendar) */}
                             <div className="side-content left">
-                              {agentWings && agentActivity ? (
-                                <AgentLeft activity={agentActivity} dot={isMusicMode} />
-                              ) : updateAvailable && showUpdateIndicator ? (
+                              {updateAvailable && showUpdateIndicator ? (
                                 <AnimatePresence>
                                   <motion.div
                                     key="update-activity"
@@ -2696,6 +2661,21 @@ const ANTIGRAVITY_KEY = "antigravity";
                               {!isMusicMode && isHovered && !isHidden && (
                                 <button
                                   type="button"
+                                  className="notch-eq-btn"
+                                  aria-label="AuraEQ"
+                                  {...tip("AuraEQ")}
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    invoke("toggle_equalizer_window").catch(() => {});
+                                  }}
+                                >
+                                  <EqualizerIcon size={15} />
+                                </button>
+                              )}
+                              {!isMusicMode && isHovered && !isHidden && (
+                                <button
+                                  type="button"
                                   className={`notch-quit-dot${quitArmed ? ' armed' : ''}`}
                                   aria-label={quitArmed ? `${t("general.quit")}?` : t("general.quit")}
                                   {...tip(quitArmed ? `${t("general.quit")}?` : t("general.quit"))}
@@ -2705,9 +2685,7 @@ const ANTIGRAVITY_KEY = "antigravity";
                                   <Power size={13} strokeWidth={2} />
                                 </button>
                               )}
-                              {agentWings && !isMusicMode && agentActivity ? (
-                                <AgentDot activity={agentActivity} />
-                              ) : isMusicMode && settingsAlbumArtEnabled ? (
+                              {isMusicMode && settingsAlbumArtEnabled ? (
                                 <AnimatePresence mode="wait">
                                   <motion.div
                                     key="album-art"
@@ -2810,14 +2788,16 @@ const ANTIGRAVITY_KEY = "antigravity";
                     transition={{ type: "spring", stiffness: 440, damping: 32, delay: 0.03 }}
                   >
                     {showConnections && (
-                      <ConnectionsView
-                        kind={ccView}
-                        onBack={() => setCcView('main')}
-                        onOpenWindowsSettings={() => { invoke(ccView === 'wifi' ? 'open_wifi_settings' : ccView === 'audio' ? 'open_sound_settings' : 'open_bluetooth_settings'); }}
-                        tip={tip}
-                        bluetoothEnabled={bluetoothEnabled}
-                        onToggleBluetooth={toggleBluetooth}
-                      />
+                      <Suspense fallback={null}>
+                        <ConnectionsView
+                          kind={ccView}
+                          onBack={() => setCcView('main')}
+                          onOpenWindowsSettings={() => { invoke(ccView === 'wifi' ? 'open_wifi_settings' : ccView === 'audio' ? 'open_sound_settings' : 'open_bluetooth_settings'); }}
+                          tip={tip}
+                          bluetoothEnabled={bluetoothEnabled}
+                          onToggleBluetooth={toggleBluetooth}
+                        />
+                      </Suspense>
                     )}
 
                     <div style={{ display: showConnections ? 'none' : 'contents' }}>
@@ -3067,33 +3047,6 @@ const ANTIGRAVITY_KEY = "antigravity";
                 )}
               </AnimatePresence>
 
-              <AnimatePresence>
-                {nectarMode === 'agent' && agentActivity && (
-                  <motion.div
-                    key="agent-panel"
-                    className="agent-panel"
-                    onClick={e => e.stopPropagation()}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0, transition: { duration: 0.1 } }}
-                    transition={{ duration: 0.18, delay: 0.22 }}
-                  >
-                    <AgentPanel
-                      activity={agentActivity}
-                      picks={agentPicks.id === agentActivity.ask?.id ? agentPicks.choices : []}
-                      onPick={(choices) => setAgentPicks({ id: agentActivity.ask?.id ?? 0, choices })}
-                      onOpen={() => { if (agentActivity.window) invoke('focus_agent_window', { window: agentActivity.window }).catch(() => { }); }}
-                      onDismiss={() => { setAgentActivity(null); setNectarMode('status'); }}
-                      onAnswer={(allow, choices) => {
-                        if (agentActivity.ask) invoke('agent_answer', { id: agentActivity.ask.id, allow, choices }).catch(() => { });
-                        setAgentActivity({ ...agentActivity, state: 'working', ask: undefined });
-                        setNectarMode('status');
-                      }}
-                    />
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
               {/* Calendar & Timer Split View */}
               <AnimatePresence>
                 {productivityEnabled && isCalendarMode && (
@@ -3107,7 +3060,9 @@ const ANTIGRAVITY_KEY = "antigravity";
                   >
                     {settingsCalendarEnabled && (
                       <div className="calendar-column">
-                        <NotchCalendar caldav={caldav} hour12={!timeFormat24h} />
+                        <Suspense fallback={null}>
+                          <NotchCalendar caldav={caldav} hour12={!timeFormat24h} />
+                        </Suspense>
                       </div>
                     )}
 
@@ -3149,8 +3104,8 @@ const ANTIGRAVITY_KEY = "antigravity";
                       src={albumArtUrl}
                       alt=""
                       draggable={false}
-                      initial={{ opacity: 0, scale: 1.1 }}
-                      animate={{ opacity: 1, scale: 1.8 }}
+                      initial={{ opacity: 0, scale: 4.4 }}
+                      animate={{ opacity: 1, scale: 7.2 }}
                       exit={{ opacity: 0 }}
                       transition={{ duration: 0.3 }}
                     />
